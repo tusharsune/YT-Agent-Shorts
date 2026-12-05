@@ -1,17 +1,17 @@
-# Core dependencies for YouTube Shorts Channel Agent
+# Web Server & API
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+pydantic>=2.0.0
 python-dotenv>=1.0.0
 requests>=2.31.0
-pydantic>=2.0.0
 
-# Video editing & audio processing
+# Video Assembly & Image Processing
 moviepy>=1.0.3
 Pillow>=10.0.0
 
-# Google & YouTube APIs
+# YouTube Data API v3 & Trend Scanner
 google-api-python-client>=2.100.0
 google-auth-oauthlib>=1.1.0
 google-auth-httplib2>=0.1.1
-
-# AI & Generation
-google-genai>=0.1.0
-openai>=1.0.0
+yt-dlp>=2024.10.0

@@ -1,1517 +1,5992 @@
-/**
- * Pegboard — Cube Shorts Lab
- * Functional Web App & Live Data Connector
- * Reconciled Design System & Unified Architecture
- */
+/* =========================================================
+   Pegboard Studio — Shorts Production Pipeline Frontend
+   100% wired to real FastAPI endpoints (no mock data).
+   ========================================================= */
+
+const SESSION_KEY = 'shorts_studio_session_v3';
+const ROUTE_KEY = 'shorts_studio_route_v1';
+const UI_STATE_KEY = 'shorts_studio_ui_state_v1';
+const EP_PAGE_SIZE = 10;
+
+const PIPELINE_STAGES = [
+  'Concept',
+  'Scripted',
+  'Prompts Generated',
+  'Media Ready',
+  'Ready for Assembly',
+  'Scheduled for Release'
+];
 
 const state = {
-  activeScreen: 'overview',
-  overviewData: null,
+  currentUser: null,
+  currentRoute: localStorage.getItem(ROUTE_KEY) || 'overview',
+  overview: null,
+  overviewSelectedEpId: null,
   episodes: [],
+  epTrackerFilter: 'all',
+  epTrackerSearch: '',
+  epTrackerPage: 1,
+  expandedTrackerEpIds: new Set(),
+  toggledTrackerEpIds: new Set(),
+  trackerStoryboards: {},
+  renderVersions: {},
+  musicVersions: {},
   prompts: [],
-  libraryAssets: [],
+  promptFilters: {
+    status: 'pending',
+    type: 'all',
+    episodeId: 'all',
+    search: ''
+  },
+  promptPage: 1,
+  expandedEpisodeIds: new Set(),
+  toggledEpisodeIds: new Set(),
+  expandedPromptIds: new Set(),
+  justPeggedIds: new Set(),
+  lastZipReceipt: null,
+  lastAssemblyResult: {},
+  assemblingEpId: null,
+  remixingEpId: null,
+  activeModal: null,
+  pendingRequests: 0,
+  loaderMessages: [],
   scripts: [],
-  calendarData: null,
+  scriptSearch: '',
+  activeScriptId: null,
+  scriptEditMode: false,
+  dirtyScripts: {},
+  hookResults: {},
+  hookBreakdownOpen: false,
+  lintExpanded: false,
+  titleLintResults: {},
+  titleLintInputs: {},
+  calendar: { cycle: '', cadence: 'Mon · Wed · Fri', optimal_slot: '18:00', scheduled_count: 0, unscheduled_count: 0, episodes: [] },
+  calViewDate: null,
+  calSelectedEpId: null,
+  calTargetTime: '18:00',
+  calDragEpId: null,
+  calFreshIds: new Set(),
+  calMonthAnim: false,
+  trends: {
+    items: [],
+    watchlist: { channels: [], queries: [], region: 'IN', min_multiple: 2.0, alert_min_multiple: 2.5, auto_scan_hours: 0, display_limit: 20, email_alerts: true },
+    capabilities: { yt_dlp_available: false, youtube_api_configured: false, gemini_api_configured: false },
+    last_scan_at: null,
+    last_scan_note: '',
+    seen_count: 0,
+    subtab: 'feed',
+    filterSource: 'all',
+    sortBy: 'shorts_top',
+    minMult: 0,
+    displayLimit: 20,
+    search: '',
+    scanning: false,
+    lastAdapt: null
+  },
+  aiChats: {},
+  aiPendingDrafts: {},
+  aiSending: {},
   publishLog: [],
-  settingsData: null,
-  selectedEpisodeForScript: null,
-  activeScriptContent: '',
-  promptStatusFilter: 'all',
-  promptTypeFilter: 'all',
-  promptSearch: '',
-  episodeFilter: 'all',
-  libraryEpisodeFilter: 'all',
-  libraryTypeFilter: 'all',
-  librarySearch: '',
-  toastTimeout: null,
-  authMode: 'register',
-  tempAuthEmail: '',
-  tempDebugOtp: '',
-  currentUser: null
+  routeSeq: 0,
+  swrMode: 'network',
+  lastPublishLiveSyncAt: 0,
+  settings: {
+    voice_markdown: '',
+    voice_saved: '',
+    system_status: { ffmpeg: false, yt_dlp: false, whisper: false }
+  },
+  notifStatus: { configured: false, smtp_server: '', smtp_port: 587, configured_email_masked: '' },
+  lastExportBundle: null,
+  toastTimer: null
 };
 
-// ----------------- Toast System -----------------
-function showToast(message) {
-  const toast = document.getElementById('toast-container');
-  const toastText = document.getElementById('toast-text');
-  if (!toast || !toastText) return;
+const _apiGetCache = new Map();
+let _badgeRefreshTimer = null;
 
-  toastText.innerText = message;
-  toast.classList.remove('opacity-0', 'translate-y-4', 'pointer-events-none');
-  toast.classList.add('opacity-100', 'translate-y-0');
-
-  if (state.toastTimeout) clearTimeout(state.toastTimeout);
-  state.toastTimeout = setTimeout(() => {
-    toast.classList.add('opacity-0', 'translate-y-4', 'pointer-events-none');
-    toast.classList.remove('opacity-100', 'translate-y-0');
-  }, 3200);
+function _invalidateApiCache() {
+  _apiGetCache.clear();
 }
 
-// ----------------- Mobile Drawer Navigation -----------------
-function toggleMobileNav() {
-  const sidebar = document.getElementById('main-sidebar');
-  if (!sidebar) return;
-  sidebar.classList.toggle('-translate-x-full');
+function _cloneCachedJson(rawText, data) {
+  if (typeof rawText === 'string' && rawText.length) {
+    try { return JSON.parse(rawText); } catch {}
+  }
+  return data;
 }
 
-function closeMobileNav() {
-  const sidebar = document.getElementById('main-sidebar');
-  if (!sidebar) return;
-  sidebar.classList.add('-translate-x-full');
+/* =========================================================
+   UTILITIES & SVG ICONS
+   ========================================================= */
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-// ----------------- Authentication & Creator Login Handlers -----------------
-async function handleCreatorLogin(e) {
-  e.preventDefault();
-  const usernameInput = document.getElementById('auth-input-username');
-  const passwordInput = document.getElementById('auth-input-password');
-  const username = usernameInput ? usernameInput.value.trim() : '';
-  const password = passwordInput ? passwordInput.value.trim() : '';
+function escapeAttr(str) {
+  return escapeHtml(str).replace(/`/g, '&#96;');
+}
 
-  if (!username || !password) {
-    showToast('Please enter both username and password');
+function resolveAssetUrl(filePath) {
+  if (!filePath) return '';
+  const raw = String(filePath).replace(/\\/g, '/');
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
+  }
+  const clean = raw.replace(/^\/+/, '');
+  const mapped = clean.startsWith('episodes/')
+    ? clean.replace(/^episodes\//, 'episodes-media/')
+    : clean;
+  return '/' + mapped.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+}
+
+function levelRatioToGain(ratio) {
+  const r = Math.max(0, Number(ratio || 0));
+  if (r <= 0.001) return 0;
+  if (r <= 1.0) return Number(Math.pow(r, 1.65).toFixed(4));
+  return Number((1.0 + (r - 1.0) * 1.35).toFixed(4));
+}
+
+function typeIconHtml(type) {
+  const t = String(type || '').toLowerCase();
+  if (t === 'video') {
+    return '<svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="1.5" /><path d="M16 10l5-3v10l-5-3Z" /></svg>';
+  }
+  if (t === 'voice') {
+    return '<svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10v4M9 7v10M13 4v16M17 8v8M21 11v2" /></svg>';
+  }
+  return '<svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1.5" /><circle cx="8.5" cy="10" r="1.5" /><path d="M4 17l5-5 4 4 3-3 5 4" /></svg>';
+}
+
+function typeLabel(type) {
+  const t = String(type || '').toLowerCase();
+  if (t === 'video') return 'Video';
+  if (t === 'voice') return 'Voice';
+  if (t === 'image') return 'Image';
+  return type ? String(type) : 'Asset';
+}
+
+function bandInfo(score) {
+  const n = Number(score || 0);
+  if (n >= 72) return { label: 'Strong', cls: '', note: 'Strong contrast & curiosity gap inside the opening seconds.' };
+  if (n >= 55) return { label: 'Workable', cls: 'mid', note: 'Solid premise; apply the weakest-link fix below to cross 72.' };
+  return { label: 'Weak', cls: 'low', note: 'Tighten the spoken hook before extracting prompts.' };
+}
+
+function stageIndexForEpisode(ep) {
+  const raw = String(ep?.stage || '').toLowerCase();
+  if (raw.includes('scheduled') || raw.includes('published')) return 5;
+  if (raw.includes('assembly') || raw.includes('assembled')) return 4;
+  if (raw.includes('media ready') || raw.includes('fulfilled')) return 3;
+  if (raw.includes('prompt')) return 2;
+  if (raw.includes('script')) return 1;
+  if (ep?.status === 'scheduled' || ep?.status === 'published') return 5;
+  if (ep?.status === 'in-assembly') return 4;
+  if ((ep?.total_prompts || 0) > 0 && ep?.fulfilled_prompts >= ep?.total_prompts) return 3;
+  if ((ep?.total_prompts || 0) > 0) return 2;
+  return 1;
+}
+
+function showToast(message, type = 'auto') {
+  const stack = document.getElementById('toast-stack');
+  if (!stack) return;
+  const text = String(message || '').trim();
+  if (!text) return;
+
+  let resolvedType = type;
+  if (resolvedType === 'auto') {
+    const low = text.toLowerCase();
+    if (/(failed|error|unable|blocked|missing|invalid|could not|cannot)/.test(low)) resolvedType = 'error';
+    else if (/(please |select |attach |first|skipped|warning|wait)/.test(low)) resolvedType = 'warn';
+    else if (/(applied|saved|attached|removed|updated|done|reset|copied|created|deleted|switched|synced|ready)/.test(low)) resolvedType = 'success';
+    else resolvedType = 'info';
+  }
+
+  const icons = { success: '✓', error: '!', warn: '!', info: 'i' };
+  const item = document.createElement('div');
+  item.className = `toast-item is-${resolvedType}`;
+  item.setAttribute('role', resolvedType === 'error' ? 'alert' : 'status');
+
+  const iconEl = document.createElement('span');
+  iconEl.className = 'toast-icon';
+  iconEl.textContent = icons[resolvedType] || 'i';
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'toast-body';
+  bodyEl.textContent = text;
+
+  const closeEl = document.createElement('button');
+  closeEl.type = 'button';
+  closeEl.className = 'toast-close';
+  closeEl.setAttribute('aria-label', 'Dismiss notification');
+  closeEl.textContent = '×';
+
+  let timerId = null;
+  const dismiss = () => {
+    clearTimeout(timerId);
+    if (!item.isConnected || item.classList.contains('is-leaving')) return;
+    item.classList.add('is-leaving');
+    setTimeout(() => item.remove(), 190);
+  };
+  closeEl.addEventListener('click', dismiss);
+
+  item.appendChild(iconEl);
+  item.appendChild(bodyEl);
+  item.appendChild(closeEl);
+  stack.appendChild(item);
+
+  while (stack.children.length > 4) {
+    stack.firstElementChild?.remove();
+  }
+  timerId = setTimeout(dismiss, resolvedType === 'error' ? 5000 : 3800);
+}
+
+function _setStudioMusicControlsEnabled(hasMusic) {
+  const hint = hasMusic ? '' : 'Add audio track first';
+  const ids = [
+    'ed-music-vol',
+    'ed-music-vol-pct',
+    'ed-music-start',
+    'ed-music-end',
+    'ed-music-fade',
+    'ed-music-start-set',
+    'ed-music-end-set',
+  ];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.disabled = !hasMusic;
+    if (hasMusic) {
+      if (id === 'ed-music-vol-pct') el.title = 'Exact music %';
+      else if (id === 'ed-music-start-set' || id === 'ed-music-end-set') el.title = 'Use current audio track time';
+      else el.removeAttribute('title');
+    } else {
+      el.title = hint;
+    }
+  }
+  document.querySelectorAll('.studio-music-quick-btn').forEach((btn) => {
+    btn.disabled = !hasMusic;
+    if (hasMusic) btn.removeAttribute('title');
+    else btn.title = hint;
+  });
+  for (const wrapId of ['studio-music-vol-field', 'studio-music-quick-row', 'studio-music-cut-section']) {
+    const wrap = document.getElementById(wrapId);
+    if (!wrap) continue;
+    wrap.classList.toggle('is-disabled-group', !hasMusic);
+    if (hasMusic) wrap.removeAttribute('title');
+    else wrap.title = hint;
+  }
+}
+
+async function copyText(text, label) {
+  const val = String(text ?? '');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(val);
+      showToast(`${label || 'Text'} copied to clipboard`);
+      return;
+    }
+  } catch {
+    // Fall through to execCommand fallback for HTTP LAN / mobile browsers
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (ok) {
+      showToast(`${label || 'Text'} copied to clipboard`);
+      return;
+    }
+  } catch {}
+  showToast('Clipboard permission blocked by browser');
+}
+
+let _activeLoaders = [];
+
+function beginLoader(label = 'Loading...') {
+  const token = { id: `${Date.now()}_${Math.random()}`, label: label || 'Loading...' };
+  _activeLoaders.push(token);
+  const bar = document.getElementById('global-loader-bar');
+  const pill = document.getElementById('global-loader-pill');
+  const txt = document.getElementById('global-loader-text');
+  if (bar) bar.classList.remove('hidden');
+  if (pill) pill.classList.remove('hidden');
+  if (txt) txt.textContent = token.label;
+  return token.id;
+}
+
+function endLoader(tokenId) {
+  _activeLoaders = _activeLoaders.filter((x) => x.id !== tokenId);
+  const bar = document.getElementById('global-loader-bar');
+  const pill = document.getElementById('global-loader-pill');
+  const txt = document.getElementById('global-loader-text');
+  if (_activeLoaders.length === 0) {
+    if (bar) bar.classList.add('hidden');
+    if (pill) pill.classList.add('hidden');
+  } else if (txt) {
+    txt.textContent = _activeLoaders[_activeLoaders.length - 1].label;
+  }
+}
+
+function saveUiState() {
+  try {
+    const payload = {
+      currentRoute: state.currentRoute,
+      epTrackerFilter: state.epTrackerFilter,
+      epTrackerSearch: state.epTrackerSearch,
+      epTrackerPage: state.epTrackerPage,
+      expandedTrackerEpIds: Array.from(state.expandedTrackerEpIds),
+      toggledTrackerEpIds: Array.from(state.toggledTrackerEpIds),
+      promptFilters: state.promptFilters,
+      promptPage: state.promptPage,
+      expandedEpisodeIds: Array.from(state.expandedEpisodeIds),
+      toggledEpisodeIds: Array.from(state.toggledEpisodeIds),
+      expandedPromptIds: Array.from(state.expandedPromptIds),
+      activeScriptId: state.activeScriptId,
+      scriptEditMode: state.scriptEditMode,
+      scriptSearch: state.scriptSearch,
+      trends: {
+        subtab: state.trends.subtab,
+        filterSource: state.trends.filterSource,
+        sortBy: state.trends.sortBy,
+        minMult: state.trends.minMult,
+        displayLimit: state.trends.displayLimit,
+        search: state.trends.search
+      },
+      activeModal: state.activeModal
+    };
+    localStorage.setItem(UI_STATE_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
+function loadUiState() {
+  try {
+    const raw = localStorage.getItem(UI_STATE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object') return;
+    if (saved.currentRoute) state.currentRoute = saved.currentRoute;
+    if (saved.epTrackerFilter) state.epTrackerFilter = saved.epTrackerFilter;
+    if (typeof saved.epTrackerSearch === 'string') state.epTrackerSearch = saved.epTrackerSearch;
+    if (Number(saved.epTrackerPage) >= 1) state.epTrackerPage = Number(saved.epTrackerPage);
+    if (Array.isArray(saved.expandedTrackerEpIds)) state.expandedTrackerEpIds = new Set(saved.expandedTrackerEpIds);
+    if (Array.isArray(saved.toggledTrackerEpIds)) state.toggledTrackerEpIds = new Set(saved.toggledTrackerEpIds);
+    if (saved.promptFilters && typeof saved.promptFilters === 'object') {
+      state.promptFilters = { ...state.promptFilters, ...saved.promptFilters };
+    }
+    if (Number(saved.promptPage) >= 1) state.promptPage = Number(saved.promptPage);
+    if (Array.isArray(saved.expandedEpisodeIds)) state.expandedEpisodeIds = new Set(saved.expandedEpisodeIds);
+    if (Array.isArray(saved.toggledEpisodeIds)) state.toggledEpisodeIds = new Set(saved.toggledEpisodeIds);
+    if (Array.isArray(saved.expandedPromptIds)) state.expandedPromptIds = new Set(saved.expandedPromptIds);
+    if (saved.activeScriptId) state.activeScriptId = saved.activeScriptId;
+    if (typeof saved.scriptEditMode === 'boolean') state.scriptEditMode = saved.scriptEditMode;
+    if (typeof saved.scriptSearch === 'string') state.scriptSearch = saved.scriptSearch;
+    if (saved.trends && typeof saved.trends === 'object') {
+      state.trends = { ...state.trends, ...saved.trends };
+    }
+    if (saved.activeModal && typeof saved.activeModal === 'object') {
+      state.activeModal = saved.activeModal;
+    }
+  } catch {}
+}
+
+async function restoreActiveModal() {
+  const m = state.activeModal;
+  if (!m || !m.type) return;
+  try {
+    if (m.type === 'edit-episode' && m.epId) {
+      await openEditEpisodeModal(m.epId, { tab: m.tab || 'studio', subtab: m.subtab || 'video' });
+    } else if (m.type === 'storyboard' && m.epId) {
+      await openStoryboardModal(m.epId);
+    } else if (m.type === 'final-video' && m.epId) {
+      await openFinalVideoPreview(m.epId);
+    } else if (m.type === 'youtube-upload' && m.epId) {
+      await openYoutubeUploadModal(m.epId);
+    } else if (m.type === 'assign-date' && m.epId) {
+      openAssignDateModal(m.epId);
+    } else if (m.type === 'publish-episode' && m.epId) {
+      openPublishEpisodeModal(m.epId);
+    } else if (m.type === 'adapt-trend' && m.trendId) {
+      await openAdaptTrendModal(m.trendId);
+    }
+  } catch {
+    state.activeModal = null;
+    saveUiState();
+  }
+}
+
+async function apiJson(url, options = {}) {
+  const { silentLoader = false, loaderLabel = '', forceNetwork = false, ...fetchOpts } = options;
+  const method = String(fetchOpts.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+
+  if (isGet && !forceNetwork && state.swrMode === 'serve_cached' && _apiGetCache.has(url)) {
+    const cached = _apiGetCache.get(url);
+    return _cloneCachedJson(cached.rawText, cached.data);
+  }
+
+  const headers = new Headers(fetchOpts.headers || {});
+  if (state.currentUser?.token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${state.currentUser.token}`);
+  }
+  fetchOpts.headers = headers;
+  if (!fetchOpts.credentials) {
+    fetchOpts.credentials = 'same-origin';
+  }
+
+  let tok = null;
+  if (!silentLoader) {
+    let label = loaderLabel;
+    if (!label) {
+      if (url.includes('/edits')) label = 'Applying video & audio edits...';
+      else if (url.includes('/music/remix')) label = 'Updating video audio mix...';
+      else if (url.includes('/assemble')) label = 'Rendering final MP4...';
+      else if (url.includes('/youtube-upload')) label = 'Uploading to YouTube...';
+      else if (url.includes('/trends/scan')) label = 'Scanning YouTube trends...';
+      else if (url.includes('/adapt')) label = 'Generating AI trend script...';
+      else if (url.includes('/ai-generate')) label = 'Rewriting script with Gemini...';
+      else label = 'Loading...';
+    }
+    tok = beginLoader(label);
+  }
+  try {
+    const res = await fetch(url, fetchOpts);
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+    const rawText = isJson ? await res.text() : '';
+    let data = '';
+    if (isJson) {
+      try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
+    } else {
+      data = await res.text();
+    }
+    if (res.status === 401 && !url.includes('/api/auth/login')) {
+      _invalidateApiCache();
+      _lockStudioOnAuthFailure();
+    }
+    if (!res.ok) {
+      const msg = (data && data.detail) || (data && data.message) || `Request failed (${res.status})`;
+      throw new Error(msg);
+    }
+    if (isGet && isJson) {
+      _apiGetCache.set(url, { rawText, data, ts: Date.now() });
+    } else if (!isGet) {
+      _invalidateApiCache();
+    }
+    return data;
+  } finally {
+    if (tok) endLoader(tok);
+  }
+}
+
+/* =========================================================
+   PRELOADER, WELCOME CANVAS & 3D TILT MOTION
+   ========================================================= */
+
+function initWelcomeExperience() {
+  const root = document.documentElement;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const preloader = document.getElementById('preloader');
+  const grid = document.getElementById('plGrid');
+  const numEl = document.getElementById('plNum');
+
+  const revealWelcome = () => {
+    root.classList.add('live');
+  };
+
+  if (!root.classList.contains('seen') && !reduced && preloader && grid && numEl) {
+    grid.innerHTML = '';
+    const holes = [];
+    for (let i = 0; i < 24; i++) {
+      const h = document.createElement('span');
+      h.className = 'pl-hole' + (i === 23 ? ' last' : '');
+      grid.appendChild(h);
+      holes.push(h);
+    }
+
+    let pct = 0;
+    let finished = false;
+    let rafId = 0;
+    const duration = 1250;
+    const start = performance.now();
+
+    const finishPreloader = () => {
+      if (finished) return;
+      finished = true;
+      cancelAnimationFrame(rafId);
+      numEl.textContent = '100';
+      holes.forEach((h) => h.classList.add('on'));
+      sessionStorage.setItem('pegboard-welcome', '1');
+      preloader.classList.add('out');
+      revealWelcome();
+      setTimeout(() => { preloader.hidden = true; }, 650);
+    };
+
+    const tick = (now) => {
+      if (finished) return;
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 2.2);
+      pct = Math.round(eased * 100);
+      numEl.textContent = String(pct);
+      const filled = Math.floor((pct / 100) * 24);
+      for (let i = 0; i < filled; i++) holes[i].classList.add('on');
+      if (t >= 1) {
+        setTimeout(finishPreloader, 160);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    const onKey = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        finishPreloader();
+        window.removeEventListener('keydown', onKey);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+  } else {
+    if (preloader) preloader.hidden = true;
+    revealWelcome();
+  }
+
+  initHoleCanvas();
+  initStageTilt();
+}
+
+const _welcomeCanvasCtrl = {
+  bound: false,
+  rafId: 0,
+  render: null
+};
+
+function initHoleCanvas() {
+  const canvas = document.getElementById('holes');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (_welcomeCanvasCtrl.bound && _welcomeCanvasCtrl.render) {
+    cancelAnimationFrame(_welcomeCanvasCtrl.rafId);
+    _welcomeCanvasCtrl.render();
+    return;
+  }
+  _welcomeCanvasCtrl.bound = true;
+
+  let w = 0, h = 0, dpr = 1;
+  let mouse = { x: -999, y: -999, active: false };
+  const spacing = 46;
+
+  const resize = () => {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = window.innerWidth;
+    h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+
+  resize();
+  window.addEventListener('resize', resize);
+
+  const onMove = (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+    mouse.active = true;
+  };
+  const onLeave = () => { mouse.active = false; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerleave', onLeave);
+
+  const render = () => {
+    const authPortal = document.getElementById('auth-portal');
+    if (authPortal && authPortal.classList.contains('hidden')) {
+      cancelAnimationFrame(_welcomeCanvasCtrl.rafId);
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    for (let y = spacing * 0.6; y < h; y += spacing) {
+      for (let x = spacing * 0.6; x < w; x += spacing) {
+        const dx = x - mouse.x;
+        const dy = y - mouse.y;
+        const dist = Math.hypot(dx, dy);
+        const radius = mouse.active && dist < 130 ? 2.1 + (1 - dist / 130) * 2.1 : 2.0;
+        const alpha = mouse.active && dist < 130 ? 0.14 + (1 - dist / 130) * 0.35 : 0.12;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = mouse.active && dist < 72
+          ? `rgba(255, 93, 59, ${alpha})`
+          : `rgba(27, 46, 40, ${alpha})`;
+        ctx.fill();
+      }
+    }
+    if (!reduced) _welcomeCanvasCtrl.rafId = requestAnimationFrame(render);
+  };
+  _welcomeCanvasCtrl.render = render;
+  render();
+}
+
+const _welcomeTiltCtrl = {
+  bound: false,
+  rafId: 0,
+  start: null
+};
+
+function initStageTilt() {
+  const stage = document.getElementById('welcome-stage');
+  const rig = document.getElementById('welcome-rig');
+  if (!stage || !rig || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (_welcomeTiltCtrl.bound && _welcomeTiltCtrl.start) {
+    _welcomeTiltCtrl.start();
+    return;
+  }
+  _welcomeTiltCtrl.bound = true;
+
+  let tx = 0, ty = 0, cx = 0, cy = 0;
+
+  const update = () => {
+    const authPortal = document.getElementById('auth-portal');
+    if (authPortal && authPortal.classList.contains('hidden')) {
+      cancelAnimationFrame(_welcomeTiltCtrl.rafId);
+      return;
+    }
+    cx += (tx - cx) * 0.08;
+    cy += (ty - cy) * 0.08;
+    rig.style.transform = `rotateX(${(-10 + cy * 7).toFixed(2)}deg) rotateY(${(-14 + cx * 9).toFixed(2)}deg)`;
+    _welcomeTiltCtrl.rafId = requestAnimationFrame(update);
+  };
+
+  window.addEventListener('pointermove', (e) => {
+    tx = (e.clientX / window.innerWidth - 0.5) * 2;
+    ty = (e.clientY / window.innerHeight - 0.5) * 2;
+  }, { passive: true });
+
+  _welcomeTiltCtrl.start = () => {
+    cancelAnimationFrame(_welcomeTiltCtrl.rafId);
+    _welcomeTiltCtrl.rafId = requestAnimationFrame(update);
+  };
+  _welcomeTiltCtrl.start();
+}
+
+function runHandoffRipple(onComplete) {
+  const handoff = document.getElementById('handoff');
+  const stage = document.getElementById('welcome-stage');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!handoff || reduced) {
+    onComplete();
     return;
   }
 
-  showToast('Authenticating creator session...');
+  if (stage) stage.classList.add('flat');
+  const cols = Math.ceil(window.innerWidth / 76) + 1;
+  const rows = Math.ceil(window.innerHeight / 76) + 1;
+  handoff.style.gridTemplateColumns = `repeat(${cols}, 64px)`;
+  handoff.style.gap = '12px';
+  handoff.innerHTML = '';
+
+  const centerR = rows / 2;
+  const centerC = cols / 2;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const dot = document.createElement('span');
+      dot.className = 'hp';
+      const dist = Math.hypot(r - centerR, c - centerC);
+      dot.style.setProperty('--d', `${Math.round(dist * 28)}ms`);
+      handoff.appendChild(dot);
+    }
+  }
+
+  handoff.classList.add('on');
+  setTimeout(() => { handoff.classList.add('fill'); }, 300);
+  setTimeout(() => {
+    onComplete();
+    handoff.classList.remove('on', 'fill');
+    handoff.innerHTML = '';
+    if (stage) stage.classList.remove('flat');
+  }, 560);
+}
+
+/* =========================================================
+   AUTHENTICATION (SECRET CREATOR VAULT)
+   ========================================================= */
+
+function togglePasswordVisibility() {
+  const inp = document.getElementById('auth-input-password');
+  if (!inp) return;
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+
+async function handleCreatorLogin(e) {
+  e.preventDefault();
+  const userEl = document.getElementById('auth-input-username');
+  const passEl = document.getElementById('auth-input-password');
+  const errEl = document.getElementById('auth-error-banner');
+  const errTxt = document.getElementById('auth-error-text');
+  const btn = document.getElementById('auth-btn-login');
+
+  const username = (userEl?.value || '').trim();
+  const password = passEl?.value || '';
+  if (errEl) errEl.classList.add('hidden');
+  if (btn) { btn.disabled = true; btn.textContent = 'Unlocking...'; }
 
   try {
-    const res = await fetch('/api/auth/login', {
+    const res = await apiJson('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
     });
-    const result = await res.json();
-
-    if (!res.ok) {
-      showToast(result.detail || 'Login failed. Check your credentials.');
-      return;
-    }
-
-    // Successfully verified! Save session to localStorage
-    localStorage.setItem('pegboard_user', JSON.stringify(result.user));
-    showToast(`Welcome back, ${result.user.name}! Entering studio...`);
-    checkAuthSession();
+    const session = {
+      ...(res.user || { name: username, role: 'Executive Producer' }),
+      token: res.token || ''
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    state.currentUser = session;
+    runHandoffRipple(() => {
+      enterDashboard(session);
+    });
   } catch (err) {
-    showToast('Network error during login: ' + err.message);
+    if (errEl && errTxt) {
+      errTxt.textContent = err.message || 'Invalid studio credentials.';
+      errEl.classList.remove('hidden');
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Unlock Studio'; }
   }
 }
 
-async function revealPasswordHint() {
-  const hintBanner = document.getElementById('auth-hint-banner');
-  if (!hintBanner) return;
-  hintBanner.classList.toggle('hidden');
+async function enterDashboard(user) {
+  loadUiState();
+  document.getElementById('preloader')?.setAttribute('hidden', 'true');
+  document.getElementById('auth-portal')?.classList.add('hidden');
+  document.getElementById('dashboard-root')?.classList.remove('hidden');
 
+  const nameEl = document.getElementById('sidebar-user-name');
+  const roleEl = document.getElementById('sidebar-user-email');
+  if (nameEl) nameEl.textContent = user?.name || 'Studio Producer';
+  if (roleEl) roleEl.textContent = user?.role || 'Executive Producer';
+
+  await navigateTo(state.currentRoute, true);
+  if (state.currentUser) {
+    await restoreActiveModal();
+  }
+}
+
+let _lockingStudio = false;
+function _lockStudioOnAuthFailure() {
+  if (_lockingStudio) return;
+  _lockingStudio = true;
   try {
-    const res = await fetch('/api/auth/hint');
-    const data = await res.json();
-    showToast(data.message || 'Hint: ar.. is in the pass');
-  } catch {
-    showToast('Hint: ar.. is in the pass');
-  }
-}
-
-function togglePasswordVisibility() {
-  const passInput = document.getElementById('auth-input-password');
-  const icon = document.getElementById('pass-visibility-icon');
-  if (!passInput) return;
-
-  if (passInput.type === 'password') {
-    passInput.type = 'text';
-    if (icon) icon.innerText = 'visibility_off';
-  } else {
-    passInput.type = 'password';
-    if (icon) icon.innerText = 'visibility';
+    localStorage.removeItem(SESSION_KEY);
+    state.currentUser = null;
+    closeTopOpenModal(true);
+    document.getElementById('dashboard-root')?.classList.add('hidden');
+    document.getElementById('auth-portal')?.classList.remove('hidden');
+    const passEl = document.getElementById('auth-input-password');
+    if (passEl) passEl.value = '';
+    initHoleCanvas();
+    initStageTilt();
+    showToast('Session expired — please unlock studio', 'warn');
+  } finally {
+    setTimeout(() => { _lockingStudio = false; }, 1200);
   }
 }
 
 function handleSignOut() {
-  localStorage.removeItem('pegboard_user');
+  fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  _invalidateApiCache();
+  localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(UI_STATE_KEY);
   state.currentUser = null;
-  showToast('Signed out of creator studio');
-  checkAuthSession();
+  state.activeModal = null;
+  closeTopOpenModal(true);
+  document.getElementById('dashboard-root')?.classList.add('hidden');
+  document.getElementById('auth-portal')?.classList.remove('hidden');
+  const passEl = document.getElementById('auth-input-password');
+  if (passEl) passEl.value = '';
+  initHoleCanvas();
+  initStageTilt();
+  showToast('Studio locked');
 }
 
-function checkAuthSession() {
-  const stored = localStorage.getItem('pegboard_user');
-  const authPortal = document.getElementById('auth-portal');
-  const dashboardRoot = document.getElementById('dashboard-root');
+/* =========================================================
+   NAVIGATION & MOBILE DRAWER
+   ========================================================= */
 
-  if (stored) {
-    try {
-      state.currentUser = JSON.parse(stored);
-    } catch {
-      state.currentUser = { name: 'Tushar', username: 'Tushar', role: 'Creator' };
-    }
-
-    if (authPortal) authPortal.classList.add('hidden');
-    if (dashboardRoot) dashboardRoot.classList.remove('hidden');
-
-    const userNameEl = document.getElementById('sidebar-user-name');
-    const userEmailEl = document.getElementById('sidebar-user-email');
-    if (userNameEl) userNameEl.innerText = state.currentUser.name || 'Tushar';
-    if (userEmailEl) userEmailEl.innerText = `@${(state.currentUser.username || 'tushar').toLowerCase()} • Creator`;
-
-    // Render active screen
-    renderCurrentScreen();
-  } else {
-    if (authPortal) authPortal.classList.remove('hidden');
-    if (dashboardRoot) dashboardRoot.classList.add('hidden');
-    const passInput = document.getElementById('auth-input-password');
-    if (passInput) passInput.value = '';
-    const hintBanner = document.getElementById('auth-hint-banner');
-    if (hintBanner) hintBanner.classList.add('hidden');
-  }
+function toggleMobileNav() {
+  const sidebar = document.getElementById('main-sidebar');
+  const backdrop = document.getElementById('mobile-nav-backdrop');
+  if (!sidebar || !backdrop) return;
+  const willOpen = !sidebar.classList.contains('open');
+  sidebar.classList.toggle('open', willOpen);
+  backdrop.classList.toggle('hidden', !willOpen);
 }
 
-// ----------------- Navigation -----------------
-function navigateTo(screenId) {
-  state.activeScreen = screenId;
-  window.location.hash = screenId;
+function closeMobileNav() {
+  document.getElementById('main-sidebar')?.classList.remove('open');
+  document.getElementById('mobile-nav-backdrop')?.classList.add('hidden');
+}
 
-  const breadcrumb = document.getElementById('header-breadcrumb');
-  if (breadcrumb) {
-    const labels = {
-      'overview': 'Overview',
-      'prompt-queue': 'Prompt Queue',
-      'episode-tracker': 'Episode Tracker',
-      'history-and-library': 'History & Library',
-      'script-viewer': 'Script Studio',
-      'calendar': 'Calendar',
-      'publish-log': 'Publish Log',
-      'settings': 'Settings'
-    };
-    breadcrumb.innerText = labels[screenId] || 'Workbench';
-  }
+function scheduleBadgeRefresh(delayMs = 90) {
+  clearTimeout(_badgeRefreshTimer);
+  _badgeRefreshTimer = setTimeout(() => {
+    refreshNavBadges();
+  }, delayMs);
+}
 
-  document.querySelectorAll('[data-nav-id]').forEach((el) => {
-    const isCurrent = el.getAttribute('data-nav-id') === screenId;
-    if (isCurrent) {
-      el.className = 'flex items-center gap-space-sm px-space-md py-space-sm transition-colors border-l-4 border-primary-container text-on-surface font-bold bg-surface-container-low';
+async function navigateTo(route, skipFocus = false) {
+  const validRoutes = [
+    'overview',
+    'trend-radar',
+    'script-viewer',
+    'prompt-queue',
+    'episode-tracker',
+    'calendar',
+    'publish-log',
+    'settings'
+  ];
+  const target = validRoutes.includes(route) ? route : 'overview';
+  state.currentRoute = target;
+  localStorage.setItem(ROUTE_KEY, target);
+  saveUiState();
+
+  document.querySelectorAll('.nav a[data-nav-id]').forEach((a) => {
+    if (a.dataset.navId === target) {
+      a.setAttribute('aria-current', 'page');
     } else {
-      el.className = 'flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent';
+      a.removeAttribute('aria-current');
     }
   });
 
-  renderCurrentScreen();
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  await renderCurrentRoute();
+  scheduleBadgeRefresh(80);
+
+  if (!skipFocus) {
+    const main = document.getElementById('screen-content');
+    if (main) main.focus({ preventScroll: true });
+  }
 }
 
-// ----------------- Screen Router -----------------
-async function renderCurrentScreen() {
-  if (!state.currentUser) return; // Wait until authenticated
+async function refreshNavBadges() {
+  try {
+    const [overview, episodes, trendRes] = await Promise.all([
+      apiJson('/api/overview', { silentLoader: true }),
+      apiJson('/api/episodes?filter=all', { silentLoader: true }),
+      apiJson('/api/trends', { silentLoader: true }).catch(() => null)
+    ]);
+    state.overview = overview;
+    state.episodes = Array.isArray(episodes) ? episodes : [];
 
+    const pBadge = document.getElementById('nav-badge-prompts');
+    const eBadge = document.getElementById('nav-badge-episodes');
+    const tBadge = document.getElementById('nav-badge-trends');
+    const pendingCount = Number(overview?.pending_prompts_count || 0);
+    if (pBadge) {
+      pBadge.textContent = String(pendingCount);
+      pBadge.hidden = pendingCount <= 0;
+    }
+    if (eBadge) {
+      eBadge.textContent = String(state.episodes.length);
+      eBadge.hidden = state.episodes.length <= 0;
+    }
+    if (tBadge && trendRes && Array.isArray(trendRes.items)) {
+      const unadapted = trendRes.items.filter((x) => !x.adapted_episode_id).length;
+      tBadge.textContent = String(unadapted);
+      tBadge.hidden = unadapted <= 0;
+    }
+  } catch {
+    // Silent badge refresh failure so active route still renders error cleanly if needed
+  }
+}
+
+function _routeDependencies(route) {
+  switch (route) {
+    case 'overview':
+      return ['/api/overview'];
+    case 'trend-radar':
+      return ['/api/trends'];
+    case 'script-viewer':
+      return ['/api/scripts'];
+    case 'prompt-queue': {
+      const { status, episodeId, search } = state.promptFilters;
+      const params = new URLSearchParams();
+      if (status) params.set('status', status);
+      if (episodeId) params.set('episode_id', episodeId);
+      if (search) params.set('search', search);
+      return [`/api/prompts?${params.toString()}`, '/api/episodes?filter=all'];
+    }
+    case 'episode-tracker':
+      return [`/api/episodes?filter=${encodeURIComponent(state.epTrackerFilter || 'all')}`];
+    case 'calendar':
+      return ['/api/calendar'];
+    case 'publish-log':
+      return ['/api/publish-log?refresh=false', '/api/episodes?filter=all'];
+    case 'settings':
+      return ['/api/settings', '/api/notifications/status'];
+    default:
+      return ['/api/overview'];
+  }
+}
+
+async function _executeRouteRenderer(route, container) {
+  switch (route) {
+    case 'overview':
+      await renderOverview(container);
+      break;
+    case 'trend-radar':
+      await renderTrendRadar(container);
+      break;
+    case 'prompt-queue':
+      await renderPromptQueue(container);
+      break;
+    case 'episode-tracker':
+      await renderEpisodeTracker(container);
+      break;
+    case 'script-viewer':
+      await renderScriptViewer(container);
+      break;
+    case 'calendar':
+      await renderCalendar(container);
+      break;
+    case 'publish-log':
+      await renderPublishLog(container, false);
+      break;
+    case 'settings':
+      await renderSettings(container);
+      break;
+    default:
+      await renderOverview(container);
+  }
+}
+
+async function renderCurrentRoute() {
   const container = document.getElementById('screen-content');
   if (!container) return;
 
-  container.innerHTML = '<div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex items-center justify-center text-on-surface-variant font-medium">Loading workspace telemetry...</div>';
+  const targetRoute = state.currentRoute;
+  const mySeq = ++state.routeSeq;
+  const deps = _routeDependencies(targetRoute);
+  const allCached = deps.length > 0 && deps.every((u) => _apiGetCache.has(u));
+
+  if (allCached) {
+    const prevRawMap = new Map(deps.map((u) => [u, _apiGetCache.get(u)?.rawText || '']));
+    state.swrMode = 'serve_cached';
+    try {
+      await _executeRouteRenderer(targetRoute, container);
+      container.dataset.loadedRoute = targetRoute;
+    } finally {
+      state.swrMode = 'network';
+    }
+
+    // Revalidate quietly in background without blocking UI
+    Promise.all(
+      deps.map((u) => apiJson(u, { silentLoader: true, forceNetwork: true }).catch(() => null))
+    ).then(async () => {
+      if (state.routeSeq !== mySeq || state.currentRoute !== targetRoute) return;
+      const changed = deps.some((u) => (_apiGetCache.get(u)?.rawText || '') !== prevRawMap.get(u));
+      if (!changed) return;
+      const activeEl = document.activeElement;
+      if (activeEl && container.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
+        return;
+      }
+      state.swrMode = 'serve_cached';
+      try {
+        await _executeRouteRenderer(targetRoute, container);
+      } finally {
+        state.swrMode = 'network';
+      }
+    });
+    return;
+  }
+
+  if (container.dataset.loadedRoute !== targetRoute) {
+    container.innerHTML = `<div class="route-loader"><span class="ui-spinner"></span><span>Loading ${escapeHtml(targetRoute.replace('-', ' '))}...</span></div>`;
+  }
 
   try {
-    switch (state.activeScreen) {
-      case 'overview':
-        await renderOverviewScreen(container);
-        break;
-      case 'prompt-queue':
-        await renderPromptQueueScreen(container);
-        break;
-      case 'episode-tracker':
-        await renderEpisodeTrackerScreen(container);
-        break;
-      case 'history-and-library':
-        await renderHistoryLibraryScreen(container);
-        break;
-      case 'script-viewer':
-        await renderScriptViewerScreen(container);
-        break;
-      case 'calendar':
-        await renderCalendarScreen(container);
-        break;
-      case 'publish-log':
-        await renderPublishLogScreen(container);
-        break;
-      case 'settings':
-        await renderSettingsScreen(container);
-        break;
-      default:
-        await renderOverviewScreen(container);
+    await _executeRouteRenderer(targetRoute, container);
+    if (state.routeSeq === mySeq) {
+      container.dataset.loadedRoute = targetRoute;
     }
   } catch (err) {
-    container.innerHTML = `<div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop text-secondary font-bold">Error loading screen: ${err.message}</div>`;
-  }
-}
-
-// =========================================================================
-// 1. OVERVIEW SCREEN (Real counts from episodes.json & prompts.json)
-// =========================================================================
-async function renderOverviewScreen(container) {
-  const res = await fetch('/api/overview');
-  const data = await res.json();
-  state.overviewData = data;
-
-  const nextSchedTitle = data.next_scheduled ? `#${data.next_scheduled.episode_number}: ${data.next_scheduled.title}` : 'No upcoming releases locked';
-  const nextSchedDate = data.next_scheduled ? data.next_scheduled.scheduled_date : 'Calendar Open';
-
-  let workbenchRows = '';
-  const activeEpisodes = data.active_workbench || [];
-
-  if (activeEpisodes.length === 0) {
-    workbenchRows = `
-      <div class="bg-surface-container-low border border-dashed border-outline-variant rounded-lg p-space-xl flex flex-col items-center justify-center text-center gap-space-sm">
-        <span class="material-symbols-outlined text-[36px] text-primary">video_library</span>
-        <h4 class="font-headline-sm text-headline-sm text-on-surface">No active episodes in flight</h4>
-        <p class="text-body-sm text-on-surface-variant max-w-sm">Your workbench is currently clean and ready. Click "+ New Short" above to start your first episode pipeline.</p>
-        <button onclick="openCreateEpisodeModal()" class="mt-2 bg-secondary-container text-on-primary font-bold text-xs px-space-md py-1.5 rounded border border-on-surface retro-btn flex items-center gap-1">
-          <span class="material-symbols-outlined text-[16px]">add</span>
-          <span>Initialize First Short</span>
-        </button>
-      </div>
-    `;
-  } else {
-    activeEpisodes.forEach((ep) => {
-      const isAttention = ep.attention_required;
-      const barBorder = isAttention ? 'border-l-secondary-container' : 'border-l-primary-container';
-      const tagBg = isAttention ? 'bg-secondary-container text-on-primary' : 'bg-primary-container text-on-primary-container';
-      const barColor = isAttention ? 'bg-secondary-container' : 'bg-primary-container';
-
-      workbenchRows += `
-        <div class="bg-surface border-l-4 ${barBorder} border border-outline-variant rounded p-space-md flex flex-col gap-space-sm retro-card">
-          <div class="flex flex-wrap items-center justify-between gap-space-xs">
-            <div class="flex items-center gap-space-sm">
-              <span class="font-headline-sm text-headline-sm text-on-surface">#${ep.episode_number}: ${ep.title}</span>
-              <span class="font-label-sm text-label-sm ${tagBg} px-space-xs py-0.5 rounded font-semibold">${ep.stage}</span>
-            </div>
-            <span class="font-label-sm text-label-sm text-on-surface-variant font-medium">Target: ${ep.target_day}</span>
-          </div>
-          <div class="flex flex-col gap-1">
-            <div class="flex justify-between items-center text-label-sm font-label-sm">
-              <span class="text-on-surface font-medium">Prompt checklist progress</span>
-              <span class="text-on-surface font-bold">${ep.fulfilled_prompts} of ${ep.total_prompts} fulfilled (${ep.progress}%)</span>
-            </div>
-            <div class="w-full bg-surface-container-highest rounded h-2 overflow-hidden border border-outline-variant">
-              <div class="${barColor} h-full rounded" style="width: ${ep.progress}%"></div>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-space-xs border-t border-outline-variant text-body-sm">
-            <div class="flex items-center gap-space-xs ${isAttention ? 'text-secondary font-semibold' : 'text-on-surface-variant'} min-w-0 flex-1">
-              <span class="material-symbols-outlined text-[16px] flex-shrink-0">${isAttention ? 'warning' : 'check_circle'}</span>
-              <span class="truncate">${ep.blocker_note || 'Pipeline synced. Media fulfilling smoothly.'}</span>
-            </div>
-            <button onclick="navigateTo('episode-tracker')" class="flex-shrink-0 font-label-md text-label-md text-on-surface bg-surface-container-lowest px-space-sm py-1 rounded border border-outline-variant hover:bg-surface-container transition-colors retro-btn whitespace-nowrap">
-              Inspect timeline
-            </button>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <!-- Top Hero Glanceable Triage Row -->
-      <section class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-gutter-desktop w-full">
-        <!-- Module A: Pending Prompts -->
-        <div class="relative bg-surface-container-lowest border-l-4 border-l-secondary-container border border-outline-variant rounded-lg p-space-lg flex flex-col justify-between retro-card">
-          <div class="flex flex-col gap-space-xs">
-            <div class="flex items-center justify-between">
-              <span class="font-headline-sm text-headline-sm text-on-surface">Pending prompts</span>
-              <span class="material-symbols-outlined text-secondary-container">pending_actions</span>
-            </div>
-            <div class="font-display-hero text-display-hero text-on-surface tracking-tight mt-space-xs">${data.pending_prompts_count}</div>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-snug">${data.pending_breakdown}</p>
-          </div>
-          <div class="mt-space-md pt-space-sm border-t border-outline-variant flex flex-wrap items-center justify-between gap-2">
-            <button onclick="navigateTo('prompt-queue')" class="bg-secondary-container text-on-primary font-bold text-xs px-3 py-1.5 rounded border border-on-surface retro-btn whitespace-nowrap">
-              Open prompt queue
-            </button>
-            <span class="text-[11px] text-on-surface-variant font-medium whitespace-nowrap">Auto-dispatch ready</span>
-          </div>
-        </div>
-
-        <!-- Module B: In-progress episodes -->
-        <div class="relative bg-surface-container-lowest border-l-4 border-l-primary-container border border-outline-variant rounded-lg p-space-lg flex flex-col justify-between retro-card">
-          <div class="flex flex-col gap-space-xs">
-            <div class="flex items-center justify-between">
-              <span class="font-headline-sm text-headline-sm text-on-surface">In-progress episodes</span>
-              <span class="material-symbols-outlined text-primary-container">motion_photos_on</span>
-            </div>
-            <div class="font-display-hero text-display-hero text-on-surface tracking-tight mt-space-xs">${data.in_progress_count}</div>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-snug">Tracked across script, voice, media queue, and assembly</p>
-          </div>
-          <div class="mt-space-md pt-space-sm border-t border-outline-variant flex flex-wrap items-center justify-between gap-2">
-            <button onclick="navigateTo('episode-tracker')" class="bg-surface-container-lowest text-on-surface font-bold text-xs px-3 py-1.5 rounded border border-outline-variant hover:bg-surface-container-low retro-btn whitespace-nowrap">
-              Inspect timeline
-            </button>
-            <span class="text-[11px] text-primary font-semibold whitespace-nowrap">Live Pipeline Active</span>
-          </div>
-        </div>
-
-        <!-- Module C: Next scheduled post -->
-        <div class="relative bg-surface-container-lowest border-l-4 border-l-tertiary-container border border-outline-variant rounded-lg p-space-lg flex flex-col justify-between retro-card">
-          <div class="flex flex-col gap-space-xs">
-            <div class="flex items-center justify-between">
-              <span class="font-headline-sm text-headline-sm text-on-surface">Next scheduled post</span>
-              <span class="material-symbols-outlined text-tertiary-container">schedule_send</span>
-            </div>
-            <div class="font-headline-lg text-headline-lg text-on-surface tracking-tight mt-space-xs">${nextSchedDate}</div>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-snug">${nextSchedTitle}</p>
-          </div>
-          <div class="mt-space-md pt-space-sm border-t border-outline-variant flex flex-wrap items-center justify-between gap-2">
-            <button onclick="navigateTo('calendar')" class="bg-surface-container-lowest text-on-surface font-bold text-xs px-3 py-1.5 rounded border border-outline-variant hover:bg-surface-container-low retro-btn whitespace-nowrap">
-              Review package
-            </button>
-            <span class="text-[11px] text-on-surface font-medium bg-surface-container-high px-2 py-0.5 rounded border border-outline-variant whitespace-nowrap">Locked</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- Main Asymmetrical Pegboard Modules -->
-      <section class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-desktop w-full items-start">
-        <div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-          <div class="flex items-center justify-between pb-space-sm border-b border-outline-variant">
-            <div>
-              <h2 class="font-headline-md text-headline-md text-on-surface">Active workbench</h2>
-              <p class="font-body-md text-body-md text-on-surface-variant mt-0.5">Live tracking for current in-flight cube solves</p>
-            </div>
-            <div class="flex items-center gap-space-xs bg-surface-container-low px-space-sm py-1 rounded border border-outline-variant">
-              <span class="w-2 h-2 rounded-full bg-primary-container inline-block"></span>
-              <span class="font-label-sm text-label-sm text-on-surface font-semibold">${activeEpisodes.length} active builds</span>
-            </div>
-          </div>
-          <div class="flex flex-col gap-space-md">
-            ${workbenchRows}
-          </div>
-        </div>
-
-        <div class="lg:col-span-5 flex flex-col gap-space-lg">
-          <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-            <div class="flex items-center justify-between">
-              <span class="font-headline-sm text-headline-sm text-on-surface">Voice Direction & Batch</span>
-              <span class="material-symbols-outlined text-primary">record_voice_over</span>
-            </div>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-snug">
-              Every scene in the queue is automatically shaped by your active <code class="bg-surface-container px-1 py-0.5 rounded text-primary font-bold">voice.md</code> tone guide.
-            </p>
-            <div class="bg-surface-container-low p-space-md rounded border border-outline-variant flex flex-col gap-space-xs">
-              <div class="flex justify-between items-center text-label-sm">
-                <span class="font-semibold text-on-surface">Voice profile status:</span>
-                <span class="text-primary font-bold">Synchronized</span>
-              </div>
-              <div class="flex justify-between items-center text-label-sm">
-                <span class="font-semibold text-on-surface">Target Tone:</span>
-                <span class="text-on-surface-variant">Melodic, Soul-touching</span>
-              </div>
-              <div class="flex justify-between items-center text-label-sm">
-                <span class="font-semibold text-on-surface">Audience:</span>
-                <span class="text-on-surface-variant">Universal / Emotional</span>
-              </div>
-            </div>
-            <div class="flex items-center justify-between pt-space-xs border-t border-outline-variant">
-              <button onclick="navigateTo('settings')" class="font-label-md text-label-md text-primary hover:text-on-surface underline">
-                Configure voice.md
-              </button>
-              <button onclick="triggerIdeateModal()" class="bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-1 rounded border border-on-surface retro-btn">
-                Run /yt-ideate
-              </button>
-            </div>
-          </div>
-
-          <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-            <div class="flex items-center justify-between">
-              <span class="font-headline-sm text-headline-sm text-on-surface">Automated Assembly</span>
-              <span class="material-symbols-outlined text-secondary">movie_creation</span>
-            </div>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-snug">
-              Once an episode's scene media is uploaded, MoviePy/ffmpeg binds the video stems, audio voiceovers, and transitions into a finished 9:16 vertical render.
-            </p>
-            <div class="flex items-center justify-between pt-space-xs border-t border-outline-variant">
-              <button onclick="navigateTo('episode-tracker')" class="bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-space-xs rounded border border-on-surface retro-btn">
-                Inspect Pipeline Stages
-              </button>
-              <span class="font-label-sm text-label-sm text-primary font-semibold">Zero Paid API Costs</span>
-            </div>
-          </div>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-// =========================================================================
-// 2. PROMPT QUEUE SCREEN (Real Prompt Text Copy & Real File Upload)
-// =========================================================================
-async function renderPromptQueueScreen(container) {
-  const url = `/api/prompts?status=${state.promptStatusFilter}&type=${state.promptTypeFilter}&search=${encodeURIComponent(state.promptSearch)}`;
-  const res = await fetch(url);
-  const prompts = await res.json();
-  state.prompts = prompts;
-
-  let promptCards = '';
-  if (prompts.length === 0) {
-    promptCards = `
-      <div class="bg-surface-container-lowest border border-dashed border-outline-variant rounded-lg p-space-xl flex flex-col items-center justify-center text-center gap-space-sm retro-card">
-        <span class="material-symbols-outlined text-[40px] text-primary">terminal</span>
-        <h3 class="font-headline-md text-headline-md text-on-surface">Prompt Queue Empty</h3>
-        <p class="font-body-md text-body-md text-on-surface-variant max-w-md">
-          When you create an episode and run script generation, scene-by-scene prompts for Gemini (images) and Flow (video/audio) will appear here for one-click copying and uploading.
-        </p>
-        <button onclick="openCreateEpisodeModal()" class="mt-2 bg-secondary-container text-on-primary font-bold text-xs px-space-md py-1.5 rounded border border-on-surface retro-btn">
-          + Create New Short
-        </button>
-      </div>
-    `;
-  } else {
-    prompts.forEach((p) => {
-      const isFulfilled = p.status === 'fulfilled';
-      const statusBadge = isFulfilled 
-        ? `<span class="bg-primary-container text-on-primary-container font-label-sm text-label-sm px-space-xs py-0.5 rounded font-semibold flex items-center gap-1"><span class="material-symbols-outlined text-[14px]">check</span> ${p.status_label || 'Fulfilled'}</span>`
-        : `<span class="bg-tertiary-fixed-dim text-on-tertiary-container font-label-sm text-label-sm px-space-xs py-0.5 rounded font-semibold flex items-center gap-1"><span class="material-symbols-outlined text-[14px]">hourglass_empty</span> ${p.status_label || 'Pending'}</span>`;
-
-      const specsList = (p.specs || []).map(s => `<span class="bg-surface-container-low px-space-xs py-0.5 rounded text-body-sm text-on-surface-variant border border-outline-variant font-medium">${s}</span>`).join(' ');
-
-      promptCards += `
-        <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-space-xs border-b border-outline-variant">
-            <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="font-headline-sm text-headline-sm text-on-surface">${p.episode_title} • ${p.scene}</span>
-              <span class="font-label-sm text-label-sm bg-surface-container px-2 py-0.5 rounded text-on-surface-variant border border-outline-variant font-medium whitespace-nowrap">${p.badge_label || p.model}</span>
-            </div>
-            <div class="flex-shrink-0">${statusBadge}</div>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <div class="flex items-center justify-between">
-              <span class="font-label-sm text-label-sm text-on-surface font-semibold uppercase tracking-wider">${p.prompt_heading || 'Generation Prompt'}</span>
-              <button onclick="copyPromptText('${p.id}')" class="flex items-center gap-1 font-label-md text-label-md text-primary hover:text-on-surface bg-surface-container-lowest hover:bg-surface-container-low px-space-sm py-1 rounded border border-outline-variant transition-all retro-btn whitespace-nowrap">
-                <span class="material-symbols-outlined text-[16px]">content_copy</span>
-                <span>Copy Prompt</span>
-              </button>
-            </div>
-            <div id="prompt-text-${p.id}" class="bg-surface-container-low p-space-md rounded border border-outline-variant font-mono text-body-sm text-on-surface select-all leading-relaxed whitespace-pre-wrap">${p.prompt_text}</div>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-space-xs border-t border-outline-variant">
-            <div class="flex flex-wrap gap-1.5 items-center min-w-0">
-              ${specsList}
-            </div>
-            <div class="flex items-center gap-2 flex-shrink-0">
-              ${isFulfilled && p.file_path ? `
-                <a href="/${p.file_path}" target="_blank" class="flex items-center gap-1 font-label-md text-label-md text-on-primary bg-primary px-space-sm py-1 rounded border border-on-surface hover:opacity-90 transition-opacity retro-btn whitespace-nowrap">
-                  <span class="material-symbols-outlined text-[16px]">preview</span>
-                  <span>Inspect Asset</span>
-                </a>
-              ` : `
-                <button onclick="openUploadModal('${p.id}', '${p.episode_title.replace(/'/g, "\\'")}', '${p.scene}')" class="flex items-center gap-1 font-label-md text-label-md text-on-primary bg-secondary-container px-space-md py-1 rounded border border-on-surface retro-btn whitespace-nowrap">
-                  <span class="material-symbols-outlined text-[16px]">upload_file</span>
-                  <span>Fulfill (Upload Media)</span>
-                </button>
-              `}
-            </div>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-space-md">
+    if (state.routeSeq !== mySeq) return;
+    container.innerHTML = `
+      <div class="page-head">
         <div>
-          <h1 class="font-headline-lg text-headline-lg text-on-surface">Prompt Queue + Fulfill</h1>
-          <p class="font-body-md text-body-md text-on-surface-variant">Zero paid API costs: Copy prompts into Gemini / Flow, then upload finished assets back here.</p>
+          <h1>Unable to load view</h1>
+          <p class="sub">${escapeHtml(err.message)}</p>
         </div>
-        <div class="flex items-center gap-space-sm">
-          <button onclick="syncPipelineFromUI()" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-space-xs rounded border border-outline-variant retro-btn flex items-center gap-1">
-            <span class="material-symbols-outlined text-[18px]">sync</span>
-            <span>Sync All</span>
-          </button>
+        <button type="button" class="btn" onclick="renderCurrentRoute()">Retry</button>
+      </div>
+    `;
+  }
+}
+
+/* =========================================================
+   SCREEN 1: OVERVIEW
+   ========================================================= */
+
+async function renderOverview(container) {
+  const overview = await apiJson('/api/overview');
+  state.overview = overview;
+
+  const pending = Number(overview.pending_prompts_count || 0);
+  const breakdownText = overview.pending_breakdown || 'All queued prompts fulfilled';
+  const activeCount = Number(overview.in_progress_count || 0);
+  const activeBreakdown = overview.active_breakdown || 'Tracked in workspace data/episodes.json';
+  const totalEpisodes = Number(overview.total_episodes_count || activeCount);
+
+  const rawNext = overview.next_scheduled;
+  const nextSched = rawNext && typeof rawNext === 'object'
+    ? (rawNext.scheduled_date || rawNext.target_day || rawNext.id || 'Scheduled')
+    : (rawNext || 'Unscheduled');
+  const nextNote = rawNext && typeof rawNext === 'object'
+    ? `${rawNext.id} — ${rawNext.title || ''}`
+    : 'Pick a slot in Calendar';
+
+  const workbench = Array.isArray(overview.active_workbench) ? overview.active_workbench : [];
+  const recentPublished = Array.isArray(overview.recent_published) ? overview.recent_published : [];
+
+  if (!state.overviewSelectedEpId || !workbench.some((e) => e.id === state.overviewSelectedEpId)) {
+    state.overviewSelectedEpId = workbench[0]?.id || null;
+  }
+  const spotEp = workbench.find((e) => e.id === state.overviewSelectedEpId) || workbench[0] || null;
+
+  let spotlightHtml = `
+    <div style="padding:var(--s5);">
+      <div class="calm" style="padding:0;">
+        <div class="pegrow"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <p><strong>No episode in progress.</strong> Create a new Short to get started.</p>
+        <button type="button" class="btn btn-primary btn-small" onclick="openCreateEpisodeModal()">+ New Short</button>
+      </div>
+    </div>
+  `;
+
+  if (spotEp) {
+    const curIdx = stageIndexForEpisode(spotEp);
+    const total = Number(spotEp.total_prompts || 0);
+    const done = Number(spotEp.fulfilled_prompts || 0);
+    const isMediaComplete = total > 0 && done >= total;
+
+    let primaryBtnHtml = '';
+    if (total === 0) {
+      primaryBtnHtml = `<button type="button" class="btn btn-primary btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="openScriptByEpisode(this.dataset.eid)">Open Script &amp; Create Prompts →</button>`;
+    } else if (!isMediaComplete) {
+      primaryBtnHtml = `<button type="button" class="btn btn-primary btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="focusEpisodeInQueue(this.dataset.eid)">Upload Files (${done}/${total}) →</button>`;
+    } else if (!spotEp.output_file) {
+      primaryBtnHtml = `<button type="button" class="btn btn-primary btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="openTrackerForEpisode(this.dataset.eid)">Create Final Video →</button>`;
+    } else {
+      primaryBtnHtml = `<button type="button" class="btn btn-primary btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="openTrackerForEpisode(this.dataset.eid)">Open Video Studio →</button>`;
+    }
+
+    spotlightHtml = `
+      <div class="ov-card-head">
+        <div>
+          <span style="font-size:0.74rem; font-family:var(--font-mono); color:var(--ink-muted); font-weight:700;">${escapeHtml(spotEp.id)}</span>
+          <h2 style="font-size:1rem;">${escapeHtml(spotEp.title)}</h2>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          ${workbench.length > 1 ? `
+            <select aria-label="Switch preview episode" onchange="selectOverviewEpisode(this.value)" style="padding:3px 6px; font-size:0.78rem;">
+              ${workbench.map((e) => `<option value="${escapeAttr(e.id)}" ${e.id === spotEp.id ? 'selected' : ''}>${escapeHtml(e.id)}</option>`).join('')}
+            </select>
+          ` : ''}
+          <span class="spec-chip">${escapeHtml(spotEp.stage || 'Active')}</span>
         </div>
       </div>
-
-      <!-- Filters Toolbar -->
-      <div class="bg-surface-container-lowest p-space-md rounded-lg border border-outline-variant flex flex-wrap items-center justify-between gap-space-md retro-card">
-        <div class="flex flex-wrap items-center gap-space-sm">
-          <div class="flex rounded border border-outline-variant overflow-hidden text-label-sm font-label-sm">
-            <button onclick="setPromptFilter('status', 'all')" class="px-space-md py-1 ${state.promptStatusFilter === 'all' ? 'bg-primary-container text-on-primary-container font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">All</button>
-            <button onclick="setPromptFilter('status', 'pending')" class="px-space-md py-1 ${state.promptStatusFilter === 'pending' ? 'bg-primary-container text-on-primary-container font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Pending</button>
-            <button onclick="setPromptFilter('status', 'fulfilled')" class="px-space-md py-1 ${state.promptStatusFilter === 'fulfilled' ? 'bg-primary-container text-on-primary-container font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Fulfilled</button>
+      <div class="ov-spotlight-body">
+        ${spotEp.output_file ? `
+          <div class="ov-spotlight-video">
+            <video controls playsinline preload="metadata" src="${escapeAttr(resolveAssetUrl(spotEp.output_file))}"></video>
           </div>
-
-          <div class="flex rounded border border-outline-variant overflow-hidden text-label-sm font-label-sm">
-            <button onclick="setPromptFilter('type', 'all')" class="px-space-sm py-1 ${state.promptTypeFilter === 'all' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">All Media</button>
-            <button onclick="setPromptFilter('type', 'video')" class="px-space-sm py-1 ${state.promptTypeFilter === 'video' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Video</button>
-            <button onclick="setPromptFilter('type', 'voice')" class="px-space-sm py-1 ${state.promptTypeFilter === 'voice' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Voice</button>
-            <button onclick="setPromptFilter('type', 'image')" class="px-space-sm py-1 ${state.promptTypeFilter === 'image' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Image</button>
+        ` : `
+          <div style="padding:12px; background:var(--paper-2); border:1px dashed var(--line-strong); border-radius:var(--radius); font-size:0.84rem;">
+            <strong>${done} of ${total} media stems ready</strong>
+            <div style="color:var(--ink-muted); margin-top:2px;">${escapeHtml(spotEp.topic || spotEp.angle || '')}</div>
           </div>
-        </div>
+        `}
 
-        <div class="relative min-w-[260px]">
-          <input type="text" id="prompt-search-input" value="${state.promptSearch}" oninput="handlePromptSearch(this.value)" placeholder="Search prompts or models..." class="w-full bg-surface-container-low border border-outline-variant rounded px-space-md py-1 text-body-sm text-on-surface focus:outline-none focus:border-primary" />
-          <span class="material-symbols-outlined absolute right-2 top-1.5 text-on-surface-variant text-[18px]">search</span>
+        <ol class="strip" aria-label="Spotlight production stage" style="padding:4px 0;">
+          ${PIPELINE_STAGES.map((st, idx) => {
+            const cls = idx < curIdx ? 'done' : idx === curIdx ? 'current' : '';
+            return `<li class="${cls}" style="flex:1 0 46px;"><span class="peg-dot"></span><span class="stage" style="font-size:0.7rem;">${escapeHtml(st.split(' ')[0])}</span></li>`;
+          }).join('')}
+        </ol>
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${primaryBtnHtml}
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${done > 0 ? `<button type="button" class="btn btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="openStoryboardModal(this.dataset.eid)">Preview Stems</button>` : ''}
+            <button type="button" class="btn btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="focusEpisodeInQueue(this.dataset.eid)">Queue</button>
+            <button type="button" class="btn btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="openScriptByEpisode(this.dataset.eid)">Script</button>
+            <button type="button" class="btn btn-small" data-eid="${escapeAttr(spotEp.id)}" onclick="openAssignDateModal(this.dataset.eid)">Schedule</button>
+          </div>
         </div>
       </div>
+    `;
+  }
 
-      <div class="flex flex-col gap-space-md">
-        ${promptCards}
+  container.innerHTML = `
+    <div class="page-head" style="margin-bottom:var(--s4);">
+      <div>
+        <h1>Home</h1>
+        <p class="sub">See what needs files, what is ready to build, and your upcoming schedule.</p>
+      </div>
+      <div class="head-acts">
+        <button type="button" class="btn btn-small" onclick="syncPipelineFromDisk()">Refresh Folders</button>
+        <button type="button" class="btn btn-primary btn-small" onclick="openCreateEpisodeModal()">+ New Video / Short</button>
+      </div>
+    </div>
+
+    <div class="ov-kpis">
+      <button type="button" class="ov-kpi" onclick="navigateTo('prompt-queue')">
+        <div>
+          <div class="k-label">Files Needed</div>
+          <div class="k-num">${pending}</div>
+          <div class="k-note" title="${escapeAttr(breakdownText)}">${escapeHtml(breakdownText)}</div>
+        </div>
+        <span class="k-arrow">Prompts →</span>
+      </button>
+
+      <button type="button" class="ov-kpi teal" onclick="navigateTo('episode-tracker')">
+        <div>
+          <div class="k-label">Videos in Progress</div>
+          <div class="k-num">${activeCount}</div>
+          <div class="k-note" title="${escapeAttr(activeBreakdown)}">${escapeHtml(activeBreakdown)}</div>
+        </div>
+        <span class="k-arrow">My Videos →</span>
+      </button>
+
+      <button type="button" class="ov-kpi coral sm-num" onclick="navigateTo('calendar')">
+        <div>
+          <div class="k-label">Next Scheduled</div>
+          <div class="k-num">${escapeHtml(nextSched)}</div>
+          <div class="k-note" title="${escapeAttr(nextNote)}">${escapeHtml(nextNote)}</div>
+        </div>
+        <span class="k-arrow">Schedule →</span>
+      </button>
+    </div>
+
+    <section class="ov-card ov-preview-solo" aria-label="Episode preview">
+      ${spotlightHtml}
+    </section>
+
+    ${recentPublished.length ? `
+      <div class="home-section-head">
+        <h2 style="font-size:1.05rem;">Recently Published</h2>
+        <button type="button" class="link-btn" onclick="navigateTo('publish-log')">Full Publish Log →</button>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Date</th><th>Episode</th><th>Platform</th><th>Link</th></tr></thead>
+          <tbody>
+            ${recentPublished.map((r) => `
+              <tr>
+                <td>${escapeHtml(r.date || '—')}</td>
+                <td><strong>${escapeHtml(r.episode_id || '')}</strong> ${escapeHtml(r.title || '')}</td>
+                <td>${escapeHtml(r.platform || 'YouTube Shorts')}</td>
+                <td>${r.url ? `<a class="link-btn" href="${escapeAttr(r.url)}" target="_blank" rel="noopener">Watch</a>` : '—'}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    ` : ''}
+  `;
+}
+
+function selectOverviewEpisode(epId) {
+  state.overviewSelectedEpId = epId;
+  renderOverview(document.getElementById('screen-content'));
+}
+
+function openTrackerForEpisode(epId) {
+  state.epTrackerFilter = 'all';
+  state.epTrackerSearch = '';
+  state.toggledTrackerEpIds.add(epId);
+  state.expandedTrackerEpIds.add(epId);
+  delete state.trackerStoryboards[epId];
+  navigateTo('episode-tracker');
+}
+
+async function syncPipelineFromDisk() {
+  try {
+    const res = await apiJson('/api/episodes/sync', { method: 'POST' });
+    showToast(`Synced ${res.synced_episodes ?? 0} episode(s) from disk`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/* =========================================================
+   SCREEN 2: VIRAL TREND RADAR (SCANNER + LINK ANALYZER + WATCHLIST)
+   ========================================================= */
+
+let trendSearchTimer = null;
+function debouncedTrendSearch(val) {
+  state.trends.search = val;
+  clearTimeout(trendSearchTimer);
+  trendSearchTimer = setTimeout(async () => {
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+    const inp = document.getElementById('trend-search-input');
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  }, 180);
+}
+
+function formatCompactViews(n) {
+  const num = Number(n || 0);
+  if (!num) return '—';
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+  return String(num);
+}
+
+function sourceBadgeLabel(src) {
+  const map = {
+    watchlist_outlier: 'Creator Outlier',
+    youtube_most_popular: 'YT Trending',
+    niche_search: 'Niche Surge',
+    manual_link: 'Analyzed Link',
+    manual_idea: 'Manual Concept'
+  };
+  return map[src] || 'Trend';
+}
+
+function isShortTrendItem(item) {
+  const dur = Number(item?.duration_sec || 0);
+  const url = String(item?.url || '').toLowerCase();
+  return (dur > 0 && dur <= 65) || url.includes('/shorts/');
+}
+
+async function renderTrendRadar(container, skipFetch = false) {
+  if (!skipFetch) {
+    const res = await apiJson('/api/trends');
+    state.trends.items = Array.isArray(res.items) ? res.items : [];
+    state.trends.watchlist = res.watchlist || state.trends.watchlist;
+    if (res.watchlist && res.watchlist.display_limit !== undefined) {
+      state.trends.displayLimit = Number(res.watchlist.display_limit);
+    }
+    state.trends.capabilities = res.capabilities || state.trends.capabilities;
+    state.trends.last_scan_at = res.last_scan_at || null;
+    state.trends.last_scan_note = res.last_scan_note || '';
+    state.trends.seen_count = Number(res.seen_count || 0);
+  }
+
+  const { items, watchlist, capabilities, last_scan_at, seen_count, subtab, filterSource, sortBy, minMult, displayLimit, search, scanning } = state.trends;
+  const q = (search || '').trim().toLowerCase();
+
+  const filtered = items.filter((item) => {
+    if (filterSource === 'shorts_only' && !isShortTrendItem(item)) return false;
+    else if (filterSource === 'manual' && item.source !== 'manual_link' && item.source !== 'manual_idea') return false;
+    else if (!['all', 'shorts_only', 'manual'].includes(filterSource) && item.source !== filterSource) return false;
+    if (minMult > 0 && Number(item.multiple || 0) < minMult) return false;
+    if (q) {
+      const hay = `${item.title || ''} ${item.channel || ''} ${item.formula || ''} ${item.audio_cue || ''} ${item.why_it_worked || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const mode = sortBy || 'shorts_top';
+    const av = Number(a.views || 0), bv = Number(b.views || 0);
+    const am = Number(a.multiple || 0), bm = Number(b.multiple || 0);
+    if (mode === 'views_desc') {
+      if (bv !== av) return bv - av;
+      return bm - am;
+    }
+    if (mode === 'multiple_desc') {
+      if (bm !== am) return bm - am;
+      return bv - av;
+    }
+    if (mode === 'newest') {
+      return String(b.discovered_at || '').localeCompare(String(a.discovered_at || ''));
+    }
+    // Default 'shorts_top': Shorts first ordered by highest views (110M+ at very top), then Videos by views
+    const as = isShortTrendItem(a) ? 0 : 1;
+    const bs = isShortTrendItem(b) ? 0 : 1;
+    if (as !== bs) return as - bs;
+    if (bv !== av) return bv - av;
+    return bm - am;
+  });
+
+  const activeLimit = Number(displayLimit ?? watchlist.display_limit ?? 20);
+  const shownItems = (activeLimit > 0) ? filtered.slice(0, activeLimit) : filtered;
+  const hiddenByLimit = Math.max(0, filtered.length - shownItems.length);
+
+  const spikesCount = items.filter((x) => Number(x.multiple || 0) >= Number(watchlist.alert_min_multiple || 2.5)).length;
+  const adaptedCount = items.filter((x) => Boolean(x.adapted_episode_id)).length;
+
+  let bodyHtml = '';
+  if (subtab === 'analyze') {
+    bodyHtml = `
+      <div class="tr-two-col">
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.08rem;">Analyze Viral Link or Trend Idea</h2>
+            <span class="spec-chip">${capabilities.yt_dlp_available ? 'Auto URL Inspect On' : 'Manual Mode'}</span>
+          </div>
+          <p class="lead">Paste any YouTube Short, Instagram Reel URL, or describe a viral song/meme format to break it down and generate your own adapted Short script.</p>
+          <form id="trend-analyze-form" onsubmit="submitAnalyzeTrend(event)" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="field">
+              <label for="tr-url-input">Reference URL (YouTube / Instagram / Optional)</label>
+              <input type="url" id="tr-url-input" placeholder="https://www.youtube.com/shorts/... or https://www.instagram.com/reel/..." />
+            </div>
+            <div class="field">
+              <label for="tr-title-input">Trend Name / Hook Idea</label>
+              <input type="text" id="tr-title-input" placeholder="e.g. Village Batman walking in slow-mo with Sajaan Sajaan vibe" />
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="field">
+                <label for="tr-audio-input">Trending Song / Audio Cue</label>
+                <input type="text" id="tr-audio-input" placeholder="e.g. Sajaan Sajaan remix beat" />
+              </div>
+              <div class="field">
+                <label for="tr-channel-input">Source / Platform</label>
+                <input type="text" id="tr-channel-input" placeholder="e.g. Instagram Reels / Creator" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="tr-twist-input">What Made It Viral &amp; Your 10% Twist</label>
+              <textarea id="tr-twist-input" rows="3" placeholder="e.g. Keep the dramatic village walk silhouette + nostalgic beat drop, reveal a relatable twist at 0:08..."></textarea>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <button type="submit" id="btn-analyze-submit" class="btn btn-primary">Analyze &amp; Save to Radar</button>
+              <button type="button" id="btn-analyze-adapt-submit" class="btn" onclick="submitAnalyzeTrend(event, true)">Analyze &amp; Adapt Script Immediately →</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.05rem;">How the 90/10 Viral Framework Works</h2>
+          </div>
+          <div class="tr-why">
+            <strong>1. Spot Velocity Early:</strong> Watchlist channels are ranked by multiples over their own median views (via <code>swipe.py</code>), so breakout outliers stand out immediately.
+          </div>
+          <div class="tr-why">
+            <strong>2. Keep 90% Proven Structure:</strong> Retain the scroll-stopping first 2 seconds, audio beat timing, and emotional turn that already drove reach.
+          </div>
+          <div class="tr-why">
+            <strong>3. Swap 10% Creative Identity:</strong> Rewrite dialogue through your <code>voice.md</code> profile and drop straight into Script Studio + Prompt Queue.
+          </div>
+        </section>
+      </div>
+    `;
+  } else if (subtab === 'watchlist') {
+    const chList = Array.isArray(watchlist.channels) ? watchlist.channels : [];
+    const qList = Array.isArray(watchlist.queries) ? watchlist.queries : [];
+    bodyHtml = `
+      <div class="tr-two-col">
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.08rem;">Monitored Creators &amp; Niche Searches</h2>
+            <span class="spec-chip">${chList.length} channels · ${qList.length} queries</span>
+          </div>
+
+          <form onsubmit="addWatchlistChannel(event)" style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="text" id="wl-ch-name" placeholder="Name (e.g. Tingman)" style="width:140px;" required />
+            <input type="text" id="wl-ch-url" placeholder="YouTube @handle or channel URL" style="flex:1; min-width:180px;" required />
+            <button type="submit" class="btn btn-small btn-primary">+ Channel</button>
+          </form>
+
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${chList.length ? chList.map((ch, idx) => `
+              <div class="tr-watch-row">
+                <div>
+                  <strong>${escapeHtml(ch.name)}</strong>
+                  <div style="font-size:0.75rem; color:var(--ink-muted); font-family:var(--font-mono);">${escapeHtml(ch.url)}</div>
+                </div>
+                <button type="button" class="link-btn" style="color:var(--coral);" onclick="removeWatchlistChannel(${idx})">Remove</button>
+              </div>
+            `).join('') : '<div style="font-size:0.84rem; color:var(--ink-muted);">No channels monitored yet. Add a YouTube @handle above.</div>'}
+          </div>
+
+          <div style="border-top:1px solid var(--line); padding-top:12px; margin-top:4px;">
+            <form onsubmit="addWatchlistQuery(event)" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+              <input type="text" id="wl-query-input" placeholder="Add niche keyword (e.g. hindi song meme shorts)" style="flex:1; min-width:180px;" required />
+              <button type="submit" class="btn btn-small">+ Search Topic</button>
+            </form>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${qList.map((qText, idx) => `
+                <span class="spec-chip" style="display:inline-flex; align-items:center; gap:6px;">
+                  ${escapeHtml(qText)}
+                  <button type="button" style="border:0; background:none; color:var(--coral); font-weight:700; padding:0 2px;" onclick="removeWatchlistQuery(${idx})" title="Remove">×</button>
+                </span>
+              `).join('')}
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.08rem;">Scanner &amp; Gmail Spike Alerts</h2>
+          </div>
+          <form onsubmit="saveWatchlistSettings(event)" style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="field">
+                <label for="wl-region">YouTube Region</label>
+                <select id="wl-region">
+                  <option value="IN" ${(watchlist.region || 'IN') === 'IN' ? 'selected' : ''}>India (IN)</option>
+                  <option value="US" ${watchlist.region === 'US' ? 'selected' : ''}>United States (US)</option>
+                  <option value="GB" ${watchlist.region === 'GB' ? 'selected' : ''}>United Kingdom (GB)</option>
+                  <option value="CA" ${watchlist.region === 'CA' ? 'selected' : ''}>Canada (CA)</option>
+                  <option value="AU" ${watchlist.region === 'AU' ? 'selected' : ''}>Australia (AU)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="wl-autoscan">Auto-Scan Schedule</label>
+                <select id="wl-autoscan">
+                  <option value="0" ${Number(watchlist.auto_scan_hours || 0) === 0 ? 'selected' : ''}>Manual Only</option>
+                  <option value="6" ${Number(watchlist.auto_scan_hours) === 6 ? 'selected' : ''}>Every 6 Hours</option>
+                  <option value="12" ${Number(watchlist.auto_scan_hours) === 12 ? 'selected' : ''}>Every 12 Hours</option>
+                  <option value="24" ${Number(watchlist.auto_scan_hours) === 24 ? 'selected' : ''}>Every 24 Hours</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="field">
+                <label for="wl-min-mult">Viral Threshold (x Normal Views)</label>
+                <input type="number" id="wl-min-mult" step="0.5" min="1.2" max="20" value="${escapeAttr(watchlist.min_multiple ?? 2.0)}" />
+              </div>
+              <div class="field">
+                <label for="wl-alert-mult">Email Alert Spike (x)</label>
+                <input type="number" id="wl-alert-mult" step="0.5" min="1.5" max="50" value="${escapeAttr(watchlist.alert_min_multiple ?? 2.5)}" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="wl-display-limit">Max Videos to Show on Screen</label>
+              <select id="wl-display-limit">
+                <option value="10" ${Number(watchlist.display_limit) === 10 ? 'selected' : ''}>Top 10 Highest Trending</option>
+                <option value="20" ${Number(watchlist.display_limit ?? 20) === 20 ? 'selected' : ''}>Top 20 Highest Trending</option>
+                <option value="30" ${Number(watchlist.display_limit) === 30 ? 'selected' : ''}>Top 30 Highest Trending</option>
+                <option value="50" ${Number(watchlist.display_limit) === 50 ? 'selected' : ''}>Top 50 Highest Trending</option>
+                <option value="0" ${Number(watchlist.display_limit ?? 20) === 0 ? 'selected' : ''}>Show All Scanned</option>
+              </select>
+            </div>
+            <label style="display:inline-flex; align-items:center; gap:8px; font-size:0.86rem; font-weight:600; cursor:pointer;">
+              <input type="checkbox" id="wl-email-alerts" ${watchlist.email_alerts ? 'checked' : ''} />
+              Email me via Gmail SMTP when new breakout spikes appear
+            </label>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <button type="submit" class="btn btn-primary btn-small">Save Radar Settings</button>
+              <button type="button" class="btn btn-small" onclick="triggerTrendScan()">Save &amp; Scan Now</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="Trend source filter">
+          <button type="button" aria-pressed="${filterSource === 'all'}" onclick="state.trends.filterSource='all'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">All</button>
+          <button type="button" aria-pressed="${filterSource === 'shorts_only'}" onclick="state.trends.filterSource='shorts_only'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Shorts</button>
+          <button type="button" aria-pressed="${filterSource === 'youtube_most_popular'}" onclick="state.trends.filterSource='youtube_most_popular'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">YT Trending</button>
+          <button type="button" aria-pressed="${filterSource === 'watchlist_outlier'}" onclick="state.trends.filterSource='watchlist_outlier'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Outliers</button>
+          <button type="button" aria-pressed="${filterSource === 'niche_search'}" onclick="state.trends.filterSource='niche_search'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Search</button>
+          <button type="button" aria-pressed="${filterSource === 'manual'}" onclick="state.trends.filterSource='manual'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Manual</button>
+        </div>
+
+        <select aria-label="Sort trends" onchange="state.trends.sortBy=this.value; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
+          <option value="shorts_top" ${sortBy === 'shorts_top' ? 'selected' : ''}>Sort: Shorts First (Top Views)</option>
+          <option value="views_desc" ${sortBy === 'views_desc' ? 'selected' : ''}>Sort: Highest Views First</option>
+          <option value="multiple_desc" ${sortBy === 'multiple_desc' ? 'selected' : ''}>Sort: Viral Score (x)</option>
+          <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>Sort: Newest Added</option>
+        </select>
+
+        <select aria-label="Filter by viral score" onchange="state.trends.minMult=Number(this.value); saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
+          <option value="0" ${minMult === 0 ? 'selected' : ''}>Any Viral Score</option>
+          <option value="2" ${minMult === 2 ? 'selected' : ''}>2.0x+ Breakouts</option>
+          <option value="3" ${minMult === 3 ? 'selected' : ''}>3.0x+ Viral Spikes</option>
+        </select>
+
+        <select aria-label="Videos to display" onchange="setTrendDisplayLimit(Number(this.value))" title="Choose how many top trending videos appear on dashboard">
+          <option value="10" ${activeLimit === 10 ? 'selected' : ''}>Show Top 10</option>
+          <option value="20" ${activeLimit === 20 ? 'selected' : ''}>Show Top 20</option>
+          <option value="30" ${activeLimit === 30 ? 'selected' : ''}>Show Top 30</option>
+          <option value="50" ${activeLimit === 50 ? 'selected' : ''}>Show Top 50</option>
+          <option value="0" ${activeLimit === 0 ? 'selected' : ''}>Show All (${filtered.length})</option>
+        </select>
+
+        <input type="search" id="trend-search-input" placeholder="Search hook, song, creator..." value="${escapeAttr(search)}" oninput="debouncedTrendSearch(this.value)" style="flex:1; min-width:160px;" />
+      </div>
+
+      ${hiddenByLimit > 0 ? `
+        <div style="font-size:0.78rem; color:var(--ink-muted); margin-bottom:6px;">
+          Showing top <strong>${shownItems.length}</strong> of ${filtered.length} matching videos (focused on highest trending). Change <strong>Show Top</strong> above to view more.
+        </div>
+      ` : ''}
+
+      ${shownItems.length ? `
+        <div class="tr-grid">
+          ${shownItems.map((item) => {
+            const mult = Number(item.multiple || 1.0);
+            const isShort = isShortTrendItem(item);
+            const isSpike = mult >= Number(watchlist.alert_min_multiple || 2.5) || Number(item.views || 0) >= 5_000_000;
+            const isManual = item.source === 'manual_link' || item.source === 'manual_idea';
+            return `
+              <article class="tr-card ${isSpike ? 'is-spike' : ''} ${isManual ? 'is-manual' : ''}">
+                <div class="tr-card-head">
+                  <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                    <span class="spec-chip">${escapeHtml(sourceBadgeLabel(item.source))}</span>
+                    ${isShort ? `<span class="spec-chip" style="border-color:var(--teal); color:var(--pine);">Short${item.duration_sec ? ` · ${item.duration_sec}s` : ''}</span>` : ''}
+                    ${(!isManual || Number(item.views || 0) > 0) ? `<span class="tr-mult">${mult.toFixed(1)}x</span>` : ''}
+                  </div>
+                  <button type="button" class="link-btn" style="font-size:0.74rem; color:var(--ink-muted);" data-tid="${escapeAttr(item.id)}" onclick="removeTrendItem(this.dataset.tid)" title="Remove from feed">Dismiss</button>
+                </div>
+
+                <div class="tr-title">${escapeHtml(item.title)}</div>
+
+                <div class="tr-meta">
+                  <span><strong>${escapeHtml(item.channel || 'Source')}</strong></span>
+                  ${item.views ? `<span>· ${escapeHtml(formatCompactViews(item.views))} views</span>` : ''}
+                  ${item.channel_median && item.channel_median !== item.views ? `<span>(vs ${escapeHtml(formatCompactViews(item.channel_median))} med)</span>` : ''}
+                  ${item.duration_sec ? `<span>· ${item.duration_sec}s</span>` : ''}
+                </div>
+
+                <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                  <span class="spec-chip">Formula: ${escapeHtml(item.formula || 'Hook')}</span>
+                  ${item.audio_cue ? `<span class="tr-audio-tag">Audio: ${escapeHtml(item.audio_cue)}</span>` : ''}
+                </div>
+
+                <div class="tr-why">${escapeHtml(item.why_it_worked || item.remix_format || '')}</div>
+
+                <div class="tr-foot">
+                  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    ${item.url ? `<a class="link-btn" href="${escapeAttr(item.url)}" target="_blank" rel="noopener">Watch ↗</a>` : ''}
+                    ${item.adapted_episode_id ? `<button type="button" class="link-btn" data-eid="${escapeAttr(item.adapted_episode_id)}" onclick="openScriptByEpisode(this.dataset.eid)">Open ${escapeHtml(item.adapted_episode_id)} →</button>` : ''}
+                  </div>
+                  <button type="button" class="btn btn-primary btn-small" data-tid="${escapeAttr(item.id)}" onclick="openAdaptTrendModal(this.dataset.tid)">
+                    ${item.adapted_episode_id ? 'Write Another Version' : 'Turn Into Script →'}
+                  </button>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="panel" style="margin-top:var(--s4);">
+          <div class="calm">
+            <div class="pegrow"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <p><strong>${items.length ? 'No trends match the active filters.' : 'Trend Radar is ready to scan.'}</strong> Run a live scan of YouTube Trending + your Watchlist creators, or paste any Instagram/YouTube viral link to reverse-engineer it.</p>
+            <div class="acts">
+              <button type="button" class="btn btn-primary" ${scanning ? 'disabled' : ''} onclick="triggerTrendScan()">${scanning ? 'Scanning...' : 'Scan Trends Now'}</button>
+              <button type="button" class="btn" onclick="state.trends.subtab='analyze'; renderTrendRadar(document.getElementById('screen-content'), true)">+ Analyze Link / Song Idea</button>
+            </div>
+          </div>
+        </div>
+      `}
+    `;
+  }
+
+  container.innerHTML = `
+    <div class="cal-top-strip">
+      <div>
+        <h1>Trending Ideas</h1>
+        <p class="sub">Spot fresh trending videos &amp; songs (already-shown videos are skipped on next scan).</p>
+      </div>
+      <div class="head-acts">
+        ${seen_count > 0 ? `<button type="button" class="btn btn-small" onclick="clearSeenTrends()" title="Allow previously shown videos to appear again on next scan">Reset Seen (${seen_count})</button>` : ''}
+        <button type="button" class="btn btn-small" onclick="state.trends.subtab='analyze'; renderTrendRadar(document.getElementById('screen-content'), true)">+ Analyze Link / Song</button>
+        <button type="button" class="btn btn-primary btn-small" id="btn-scan-trends" ${scanning ? 'disabled' : ''} onclick="triggerTrendScan()">
+          ${scanning ? 'Scanning Live...' : 'Scan New Trends'}
+        </button>
+      </div>
+    </div>
+
+    <div class="cal-kpi-pills" style="margin-bottom:var(--s3);">
+      <span class="cal-stat-pill">${last_scan_at ? `Last scan: ${escapeHtml(last_scan_at)}` : 'Not scanned yet'}</span>
+      <span class="cal-stat-pill is-teal"><i class="dot"></i> ${spikesCount} breakout spike(s)</span>
+      <span class="cal-stat-pill">${seen_count} previously seen hidden</span>
+      <span class="cal-stat-pill">${capabilities.gemini_api_configured ? 'Gemini AI Connected' : 'Manual Prompt Mode'}</span>
+      ${Number(watchlist.auto_scan_hours || 0) > 0 ? `<span class="cal-stat-pill">Auto-scan: Every ${watchlist.auto_scan_hours}h</span>` : ''}
+    </div>
+
+    <div class="seg" role="tablist" aria-label="Trend Radar sections" style="margin-bottom:var(--s3);">
+      <button type="button" role="tab" aria-pressed="${subtab === 'feed'}" onclick="state.trends.subtab='feed'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Trending Feed (${items.length})</button>
+      <button type="button" role="tab" aria-pressed="${subtab === 'analyze'}" onclick="state.trends.subtab='analyze'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Analyze Link / Audio</button>
+      <button type="button" role="tab" aria-pressed="${subtab === 'watchlist'}" onclick="state.trends.subtab='watchlist'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Channels &amp; Settings</button>
+    </div>
+
+    ${bodyHtml}
+  `;
+}
+
+async function setTrendDisplayLimit(val) {
+  const num = Number(val);
+  state.trends.displayLimit = Number.isFinite(num) ? num : 20;
+  saveUiState();
+  await renderTrendRadar(document.getElementById('screen-content'), true);
+  try {
+    state.trends.watchlist = await apiJson('/api/trends/watchlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ display_limit: state.trends.displayLimit }),
+      silentLoader: true
+    });
+  } catch {}
+}
+
+async function clearSeenTrends() {
+  try {
+    const res = await apiJson('/api/trends/clear-seen', { method: 'POST' });
+    state.trends.seen_count = 0;
+    showToast(`Cleared ${res.cleared_count || 0} seen video(s) — next scan can show all trends again`);
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function triggerTrendScan() {
+  state.trends.scanning = true;
+  if (state.currentRoute === 'trend-radar') {
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  }
+  try {
+    showToast('Scanning YouTube Trending & watchlist for unseen videos...');
+    const res = await apiJson('/api/trends/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ include_popular: true })
+    });
+    state.trends.items = res.items || [];
+    state.trends.last_scan_at = res.last_scan_at || '';
+    const alertMsg = res.email_alert?.status === 'success' ? ' · Spike alert emailed!' : '';
+    const skipMsg = res.skipped_repeats ? ` (${res.skipped_repeats} already-seen skipped)` : '';
+    showToast(`Scan done: ${res.added_count || 0} fresh video(s)${skipMsg}${alertMsg}`);
+  } catch (err) {
+    showToast(`Scan issue: ${err.message}`);
+  } finally {
+    state.trends.scanning = false;
+    await refreshNavBadges();
+    if (state.currentRoute === 'trend-radar') {
+      await renderTrendRadar(document.getElementById('screen-content'), false);
+    }
+  }
+}
+
+async function submitAnalyzeTrend(e, openAdaptRightAfter = false) {
+  if (e && e.preventDefault) e.preventDefault();
+  const form = document.getElementById('trend-analyze-form');
+  if (form && !form.reportValidity()) return;
+
+  const btnSave = document.getElementById('btn-analyze-submit');
+  const btnAdapt = document.getElementById('btn-analyze-adapt-submit');
+  if (btnSave) { btnSave.disabled = true; btnSave.classList.add('is-loading'); }
+  if (btnAdapt) { btnAdapt.disabled = true; btnAdapt.classList.add('is-loading'); }
+
+  const payload = {
+    url: document.getElementById('tr-url-input')?.value.trim() || '',
+    title: document.getElementById('tr-title-input')?.value.trim() || '',
+    audio_cue: document.getElementById('tr-audio-input')?.value.trim() || '',
+    channel: document.getElementById('tr-channel-input')?.value.trim() || '',
+    twist_idea: document.getElementById('tr-twist-input')?.value.trim() || '',
+    fetch_metadata: true
+  };
+  try {
+    showToast('Analyzing trend structure...');
+    const res = await apiJson('/api/trends/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    showToast(res.meta_note || 'Saved trend to Breakout Feed');
+    state.trends.subtab = 'feed';
+    await refreshNavBadges();
+    await renderTrendRadar(document.getElementById('screen-content'), false);
+    if (openAdaptRightAfter && res.item?.id) {
+      openAdaptTrendModal(res.item.id);
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btnSave) { btnSave.disabled = false; btnSave.classList.remove('is-loading'); }
+    if (btnAdapt) { btnAdapt.disabled = false; btnAdapt.classList.remove('is-loading'); }
+  }
+}
+
+async function removeTrendItem(trendId) {
+  try {
+    await apiJson(`/api/trends/${encodeURIComponent(trendId)}`, { method: 'DELETE' });
+    state.trends.items = state.trends.items.filter((x) => x.id !== trendId);
+    showToast('Trend dismissed');
+    await refreshNavBadges();
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function addWatchlistChannel(e) {
+  e.preventDefault();
+  const name = document.getElementById('wl-ch-name').value.trim();
+  let url = document.getElementById('wl-ch-url').value.trim();
+  if (!name || !url) return;
+  if (url.startsWith('@')) url = `https://www.youtube.com/${url}`;
+  const wl = state.trends.watchlist;
+  const nextChannels = [...(wl.channels || []), { id: `ch_${Date.now()}`, name, url, category: 'Watchlist' }];
+  try {
+    state.trends.watchlist = await apiJson('/api/trends/watchlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels: nextChannels })
+    });
+    showToast(`Added ${name} to Watchlist`);
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function removeWatchlistChannel(idx) {
+  const nextChannels = [...(state.trends.watchlist.channels || [])];
+  nextChannels.splice(idx, 1);
+  try {
+    state.trends.watchlist = await apiJson('/api/trends/watchlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels: nextChannels })
+    });
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function addWatchlistQuery(e) {
+  e.preventDefault();
+  const q = document.getElementById('wl-query-input').value.trim();
+  if (!q) return;
+  const nextQueries = [...(state.trends.watchlist.queries || []), q];
+  try {
+    state.trends.watchlist = await apiJson('/api/trends/watchlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queries: nextQueries })
+    });
+    showToast(`Added search '${q}'`);
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function removeWatchlistQuery(idx) {
+  const nextQueries = [...(state.trends.watchlist.queries || [])];
+  nextQueries.splice(idx, 1);
+  try {
+    state.trends.watchlist = await apiJson('/api/trends/watchlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queries: nextQueries })
+    });
+    await renderTrendRadar(document.getElementById('screen-content'), true);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function saveWatchlistSettings(e) {
+  e.preventDefault();
+  const payload = {
+    region: document.getElementById('wl-region')?.value || 'IN',
+    auto_scan_hours: Number(document.getElementById('wl-autoscan')?.value || 0),
+    min_multiple: Number(document.getElementById('wl-min-mult')?.value || 2.0),
+    alert_min_multiple: Number(document.getElementById('wl-alert-mult')?.value || 2.5),
+    display_limit: Number(document.getElementById('wl-display-limit')?.value ?? 20),
+    email_alerts: Boolean(document.getElementById('wl-email-alerts')?.checked)
+  };
+  try {
+    state.trends.watchlist = await apiJson('/api/trends/watchlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    state.trends.displayLimit = Number(state.trends.watchlist.display_limit ?? 20);
+    saveUiState();
+    showToast('Saved Trend Radar & display limit settings');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function openAdaptTrendModal(trendId) {
+  const item = state.trends.items.find((x) => x.id === trendId);
+  document.getElementById('adapt-trend-id').value = trendId;
+  document.getElementById('adapt-modal-sub').textContent = item
+    ? `${item.title} · ${item.formula || ''} · ${item.audio_cue || ''}`
+    : trendId;
+  document.getElementById('adapt-twist-input').value = item?.notes || '';
+  document.getElementById('adapt-script-preview').value = 'Generating adapted script...';
+  document.getElementById('adapt-engine-note').textContent = '';
+  document.getElementById('adapt-trend-modal').classList.remove('hidden');
+  state.activeModal = { type: 'adapt-trend', trendId };
+  saveUiState();
+  await previewAdaptedTrendScript();
+}
+
+function closeAdaptTrendModal() {
+  document.getElementById('adapt-trend-modal').classList.add('hidden');
+  state.activeModal = null;
+  saveUiState();
+}
+
+async function previewAdaptedTrendScript() {
+  const trendId = document.getElementById('adapt-trend-id').value;
+  const twist = document.getElementById('adapt-twist-input').value.trim();
+  const dur = document.getElementById('adapt-duration-select')?.value || '45s';
+  const btn = document.getElementById('btn-adapt-generate');
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); btn.textContent = 'Writing...'; }
+  try {
+    const res = await apiJson(`/api/trends/${encodeURIComponent(trendId)}/adapt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ creator_twist: twist, use_gemini: true, target_duration: dur })
+    });
+    state.trends.lastAdapt = res;
+    document.getElementById('adapt-script-preview').value = res.draft?.script_markdown || '';
+    document.getElementById('adapt-engine-note').textContent = res.ai_note || '';
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); btn.textContent = 'Rewrite Script'; }
+  }
+}
+
+function copyAdaptedGeminiPrompt() {
+  const p = state.trends.lastAdapt?.gemini_prompt;
+  if (!p) {
+    showToast('Generate preview first to copy prompt.');
+    return;
+  }
+  copyText(p, 'Gemini Prompt');
+}
+
+async function confirmCreateEpisodeFromTrend() {
+  const trendId = document.getElementById('adapt-trend-id').value;
+  const twist = document.getElementById('adapt-twist-input').value.trim();
+  const dur = document.getElementById('adapt-duration-select')?.value || '45s';
+  const autoExtract = Boolean(document.getElementById('adapt-auto-extract')?.checked);
+  const editedScript = document.getElementById('adapt-script-preview').value;
+  const btn = document.getElementById('btn-adapt-create');
+  if (btn) { btn.disabled = true; btn.textContent = 'Creating...'; }
+
+  try {
+    const res = await apiJson(`/api/trends/${encodeURIComponent(trendId)}/create-episode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        creator_twist: twist,
+        auto_extract: autoExtract,
+        target_duration: dur,
+        script_override: editedScript.trim() || null
+      })
+    });
+    const ep = res.episode;
+    if (ep) {
+      state.activeScriptId = ep.id;
+      if (autoExtract) {
+        state.promptFilters.episodeId = ep.id;
+        state.promptFilters.status = 'pending';
+        state.toggledEpisodeIds.add(ep.id);
+        state.expandedEpisodeIds.add(ep.id);
+      }
+    }
+    closeAdaptTrendModal();
+    showToast(`Created ${ep.id} (${ep.title}) from trend!`);
+    await refreshNavBadges();
+    navigateTo(autoExtract ? 'prompt-queue' : 'script-viewer');
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Create Episode from Trend →'; }
+  }
+}
+
+/* =========================================================
+   SCREEN 2B: PROMPT QUEUE (100+ EPISODE SCALABLE ARCHITECTURE)
+   ========================================================= */
+
+function groupPromptsByEpisode(prompts) {
+  const map = new Map();
+  for (const p of prompts) {
+    const epId = p.episode_id || 'unknown';
+    if (!map.has(epId)) {
+      map.set(epId, {
+        episode_id: epId,
+        episode_label: p.episode_label || `${p.episode_number || epId} — ${p.episode_title || 'Untitled'}`,
+        episode_stage: p.episode_stage || 'Prompts Generated',
+        episode_fulfilled_count: p.episode_fulfilled_count ?? 0,
+        episode_total_count: p.episode_total_count ?? 0,
+        items: [],
+        scenesMap: new Map()
+      });
+    }
+    const group = map.get(epId);
+    group.items.push(p);
+
+    const scKey = String(p.scene_number || p.scene || '1');
+    if (!group.scenesMap.has(scKey)) {
+      group.scenesMap.set(scKey, {
+        scene_number: p.scene_number || scKey,
+        scene_title: p.scene || `Scene ${scKey}`,
+        items: []
+      });
+    }
+    group.scenesMap.get(scKey).items.push(p);
+  }
+  return Array.from(map.values());
+}
+
+async function renderPromptQueue(container) {
+  const { status, type, episodeId, search } = state.promptFilters;
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (episodeId) params.set('episode_id', episodeId);
+  if (search) params.set('search', search);
+
+  const [prompts, episodes] = await Promise.all([
+    apiJson(`/api/prompts?${params.toString()}`),
+    apiJson('/api/episodes?filter=all')
+  ]);
+
+  state.episodes = Array.isArray(episodes) ? episodes : [];
+  const scopePrompts = Array.isArray(prompts) ? prompts : [];
+
+  // Accurate type counts across the active episode + status scope
+  const cntAll = scopePrompts.length;
+  const cntImg = scopePrompts.filter((p) => p.type === 'image').length;
+  const cntVid = scopePrompts.filter((p) => p.type === 'video').length;
+  const cntVoice = scopePrompts.filter((p) => p.type === 'voice').length;
+
+  const filtered = type === 'all'
+    ? scopePrompts
+    : scopePrompts.filter((p) => p.type === type);
+
+  state.prompts = filtered;
+  const groups = groupPromptsByEpisode(filtered);
+
+  const totalPages = Math.max(1, Math.ceil(groups.length / EP_PAGE_SIZE));
+  if (state.promptPage > totalPages) state.promptPage = totalPages;
+  if (state.promptPage < 1) state.promptPage = 1;
+
+  const startIdx = (state.promptPage - 1) * EP_PAGE_SIZE;
+  const pagedGroups = groups.slice(startIdx, startIdx + EP_PAGE_SIZE);
+
+  // Auto-expand once on first visit when only 1 episode group is visible
+  if (pagedGroups.length === 1) {
+    const onlyId = pagedGroups[0].episode_id;
+    if (!state.toggledEpisodeIds.has(onlyId)) {
+      state.toggledEpisodeIds.add(onlyId);
+      state.expandedEpisodeIds.add(onlyId);
+    }
+  }
+
+  const epSelectOptions = [`<option value="all" ${episodeId === 'all' ? 'selected' : ''}>All episodes (${state.episodes.length})</option>`]
+    .concat(state.episodes.map((ep) => `<option value="${escapeAttr(ep.id)}" ${episodeId === ep.id ? 'selected' : ''}>${escapeHtml(ep.id)} — ${escapeHtml(ep.title)}</option>`))
+    .join('');
+
+  const receiptHtml = state.lastZipReceipt ? `
+    <div class="receipt" style="margin: var(--s3) 0;">
+      <div class="receipt-head">
+        <strong>Auto-upload receipt: ${state.lastZipReceipt.fulfilled_count || 0} fulfilled, ${state.lastZipReceipt.unmatched_count || 0} unmatched</strong>
+        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+          ${(state.lastZipReceipt.fulfilled_count || 0) > 0 ? `<button type="button" class="btn btn-primary btn-small" onclick="navigateTo('episode-tracker')">Next: Preview &amp; Assemble →</button>` : ''}
+          <button type="button" class="link-btn" onclick="dismissZipReceipt()">Dismiss</button>
+        </div>
+      </div>
+      ${(state.lastZipReceipt.matched_items || []).map((m) => `
+        <div class="rrow">
+          <span class="file">${escapeHtml(m.filename)}</span>
+          <span class="where">Matched ${escapeHtml(m.prompt_id)} (${escapeHtml(m.scene)} · ${escapeHtml(m.type)})</span>
+        </div>
+      `).join('')}
+      ${(state.lastZipReceipt.unmatched_files || []).map((f) => `
+        <div class="rrow miss">
+          <span class="file">${escapeHtml(f)}</span>
+          <span class="where">No matching pending prompt filename found</span>
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
+  const selectedEpObj = episodeId !== 'all' ? state.episodes.find((e) => e.id === episodeId) : null;
+  const hasFulfilledInScope = selectedEpObj
+    ? Number(selectedEpObj.fulfilled_prompts || 0) > 0
+    : state.episodes.some((e) => Number(e.fulfilled_prompts || 0) > 0);
+
+  const chevSvg = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+
+  const groupsHtml = pagedGroups.map((grp) => {
+    const isOpen = state.expandedEpisodeIds.has(grp.episode_id);
+    const grpTotal = grp.episode_total_count || grp.items.length;
+    const grpDone = grp.episode_fulfilled_count || grp.items.filter((x) => x.status === 'fulfilled').length;
+    const pct = grpTotal ? Math.round((grpDone / grpTotal) * 100) : 0;
+    const isComplete = grpTotal > 0 && grpDone >= grpTotal;
+
+    const cImg = grp.items.filter((x) => x.type === 'image').length;
+    const cVid = grp.items.filter((x) => x.type === 'video').length;
+    const cVoice = grp.items.filter((x) => x.type === 'voice').length;
+    const scenes = Array.from(grp.scenesMap.values());
+
+    return `
+      <section class="ep-group ${isComplete ? 'is-complete' : ''}">
+        <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(grp.episode_id)}" onclick="toggleEpisodeGroup(this.dataset.eid)">
+          <div>
+            <div class="ep-title-row">
+              <h2>${escapeHtml(grp.episode_label)}</h2>
+              <span class="spec-chip">${escapeHtml(grp.episode_stage)}</span>
+            </div>
+            <div class="ep-sub">${scenes.length} scene(s) · ${cImg} image · ${cVid} video · ${cVoice} voice</div>
+          </div>
+          <div class="ep-right">
+            <div class="ep-prog">
+              <div class="ep-prog-text">
+                <span>${grpDone} of ${grpTotal} fulfilled</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="ep-prog-bar"><span style="width:${pct}%"></span></div>
+            </div>
+            <span style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; color:var(--ink-muted);" data-ep-toggle-lbl="${escapeAttr(grp.episode_id)}">
+              <span>${isOpen ? 'Collapse' : 'Expand'}</span>
+              ${chevSvg}
+            </span>
+          </div>
+        </button>
+
+        <div class="acc-panel ${isOpen ? 'open' : ''}" data-ep-panel="${escapeAttr(grp.episode_id)}">
+          <div class="acc-inner">
+            <div class="ep-body">
+              ${scenes.map((sc) => {
+                const scDone = sc.items.filter((x) => x.status === 'fulfilled').length;
+                return `
+                  <div class="scene-group">
+                    <div class="scene-head">
+                      <strong>${escapeHtml(sc.scene_title)}</strong>
+                      <span>${scDone} of ${sc.items.length} fulfilled</span>
+                    </div>
+                    <div>
+                      ${sc.items.map((p) => renderPromptAccordionRow(p, chevSvg)).join('')}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+
+              ${renderAiRefinerPanel(grp.episode_id, 'queue')}
+
+              <div class="ep-group-bar-foot">
+                <div style="display:flex; gap:12px; align-items:center;">
+                  <button type="button" class="link-btn" data-eid="${escapeAttr(grp.episode_id)}" onclick="toggleEpisodePromptDetails(this.dataset.eid, true)">Open all prompts</button>
+                  <button type="button" class="link-btn" data-eid="${escapeAttr(grp.episode_id)}" onclick="toggleEpisodePromptDetails(this.dataset.eid, false)">Close all prompts</button>
+                </div>
+                ${grpDone > 0 ? `
+                  <button type="button" class="btn btn-small ${isComplete ? 'btn-primary' : ''}" data-eid="${escapeAttr(grp.episode_id)}" onclick="openTrackerForEpisode(this.dataset.eid)">
+                    ${isComplete ? 'Create Final Video →' : 'Open My Videos →'}
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }).join('');
+
+  const pagerHtml = groups.length > EP_PAGE_SIZE ? `
+    <div class="pager">
+      <span>Showing episodes ${startIdx + 1}–${Math.min(startIdx + EP_PAGE_SIZE, groups.length)} of ${groups.length} (${filtered.length} prompts)</span>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-small" ${state.promptPage <= 1 ? 'disabled' : ''} onclick="setPromptPage(${state.promptPage - 1})">Previous</button>
+        <span style="align-self:center; font-weight:600;">Page ${state.promptPage} / ${totalPages}</span>
+        <button type="button" class="btn btn-small" ${state.promptPage >= totalPages ? 'disabled' : ''} onclick="setPromptPage(${state.promptPage + 1})">Next</button>
+      </div>
+    </div>
+  ` : '';
+
+  container.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>Prompts &amp; Files</h1>
+        <p class="sub">Copy prompts into Gemini or Flow, then select your images, videos, or voice files (or a .zip) to match them automatically.</p>
+      </div>
+      <div class="head-acts">
+        <button type="button" class="btn btn-small" onclick="openBulkUploadModal(state.promptFilters.episodeId)">Upload Multiple Files</button>
+        <button type="button" class="btn btn-small" onclick="navigateTo('script-viewer')">Scripts &amp; AI</button>
+        <button type="button" class="btn btn-small" onclick="navigateTo('episode-tracker')">My Videos →</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Prompt status filter">
+        <button type="button" aria-pressed="${status === 'pending'}" onclick="setPromptStatusFilter('pending')">Needed</button>
+        <button type="button" aria-pressed="${status === 'fulfilled'}" onclick="setPromptStatusFilter('fulfilled')">Done</button>
+        <button type="button" aria-pressed="${status === 'all'}" onclick="setPromptStatusFilter('all')">All</button>
+      </div>
+
+      <select aria-label="Filter by media type" onchange="setPromptTypeFilter(this.value)">
+        <option value="all" ${type === 'all' ? 'selected' : ''}>All Media (${cntAll})</option>
+        <option value="image" ${type === 'image' ? 'selected' : ''}>Image (${cntImg})</option>
+        <option value="video" ${type === 'video' ? 'selected' : ''}>Video (${cntVid})</option>
+        <option value="voice" ${type === 'voice' ? 'selected' : ''}>Voice (${cntVoice})</option>
+      </select>
+
+      <select aria-label="Jump to episode" onchange="setPromptEpisodeFilter(this.value)" style="max-width:250px;">
+        ${epSelectOptions}
+      </select>
+
+      <input type="search" id="prompt-search-input" placeholder="Search scene or prompt..." value="${escapeAttr(search)}" oninput="debouncedPromptSearch(this.value)" style="flex:1; min-width:160px;" />
+
+      ${pagedGroups.length > 1 ? `
+        <button type="button" class="btn btn-small" onclick="toggleAllVisibleEpisodes(${pagedGroups.every((g) => state.expandedEpisodeIds.has(g.episode_id)) ? 'false' : 'true'})">
+          ${pagedGroups.every((g) => state.expandedEpisodeIds.has(g.episode_id)) ? 'Collapse Page' : 'Expand Page'}
+        </button>
+      ` : ''}
+    </div>
+
+    <div class="drop" id="queue-zip-drop" role="button" tabindex="0"
+      onclick="document.getElementById('inline-bulk-files').click()"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();document.getElementById('inline-bulk-files').click();}"
+      ondragover="event.preventDefault(); this.classList.add('is-over')"
+      ondragleave="this.classList.remove('is-over')"
+      ondrop="handleInlineZipDrop(event)">
+      <div>
+        <strong>Tap or drop media files (images, videos, voice) or a .zip</strong>
+        <p>Auto-assigns each file straight to its matching scene &amp; episode (e.g. <code>ep_141_s1_img.png</code>, <code>ep_2_is1_img.jpg</code>, <code>s1_video.mp4</code>).</p>
+      </div>
+      <span class="btn btn-small btn-primary">Select Files / Zip</span>
+      <input type="file" id="inline-bulk-files" multiple accept="image/*,video/*,audio/*,.zip,.mp3,.wav,.m4a,.aac,.ogg" class="hidden" onclick="event.stopPropagation()" onchange="if(this.files?.length) uploadBulkFilesDirectly(Array.from(this.files), state.promptFilters.episodeId)" />
+    </div>
+
+    ${receiptHtml}
+
+    ${groups.length ? `
+      <div class="ep-stack">
+        ${groupsHtml}
+      </div>
+      ${pagerHtml}
+    ` : `
+      <div class="panel">
+        <div class="calm">
+          <div class="pegrow"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
+          ${status === 'pending' && hasFulfilledInScope ? `
+            <p><strong>All pending prompts are fulfilled!</strong> Review uploaded media or assemble the final 9:16 Short.</p>
+            <div class="acts">
+              <button type="button" class="btn btn-primary" onclick="navigateTo('episode-tracker')">Preview &amp; Assemble →</button>
+              <button type="button" class="btn" onclick="setPromptStatusFilter('all')">View Fulfilled Prompts</button>
+            </div>
+          ` : `
+            <p><strong>No prompts match the current filter.</strong> Switch to "All" or extract prompts from a script in Script Studio.</p>
+            <div class="acts">
+              ${status !== 'all' ? `<button type="button" class="btn" onclick="setPromptStatusFilter('all')">Show all prompts</button>` : ''}
+              <button type="button" class="btn btn-primary" onclick="navigateTo('script-viewer')">Open Script Studio</button>
+            </div>
+          `}
+        </div>
+      </div>
+    `}
+  `;
+
+  if (state.justPeggedIds.size) {
+    setTimeout(() => { state.justPeggedIds.clear(); }, 900);
+  }
+}
+
+function renderPromptAccordionRow(p, chevSvg) {
+  const isDone = p.status === 'fulfilled';
+  const isExpanded = state.expandedPromptIds.has(p.id);
+  const isPegging = state.justPeggedIds.has(p.id);
+  const pegIndex = Array.from(state.justPeggedIds).indexOf(p.id);
+  const pegDelay = pegIndex >= 0 ? Math.min(pegIndex * 65, 650) : 0;
+
+  const toolLower = String(p.target_tool || '').toLowerCase();
+  const modelStr = String(p.model || '');
+  const specs = (Array.isArray(p.specs) ? p.specs : []).filter((s) => {
+    const low = String(s).toLowerCase();
+    return s && !low.startsWith('tool:') && (!modelStr || !low.includes(modelStr.toLowerCase()));
+  });
+
+  const mediaUrl = isDone && p.file_path ? resolveAssetUrl(p.file_path) : '';
+  let inlineMediaHtml = '';
+  if (mediaUrl) {
+    if (p.type === 'image') {
+      inlineMediaHtml = `<div class="qmedia-preview"><img src="${escapeAttr(mediaUrl)}" alt="${escapeAttr(p.scene || 'Image preview')}" loading="lazy" /></div>`;
+    } else if (p.type === 'video') {
+      inlineMediaHtml = `<div class="qmedia-preview"><video controls playsinline preload="metadata" src="${escapeAttr(mediaUrl)}"></video></div>`;
+    } else if (p.type === 'voice') {
+      inlineMediaHtml = `<div class="qmedia-preview"><audio controls preload="metadata" src="${escapeAttr(mediaUrl)}"></audio></div>`;
+    }
+  }
+
+  const chevron = chevSvg || '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+
+  const rawExpected = String(p.expected_filename || p.id || '');
+  const cleanFileName = rawExpected.replace(/(?:\.(?:png|jpe?g|webp|mp4|mov|webm|mkv|wav|mp3|m4a|aac|ogg))+$/i, '');
+  const defaultFmtMap = { image: '.png', video: '.mp4', voice: '.wav' };
+  const expectedFmt = p.expected_format || defaultFmtMap[p.type] || '';
+
+  return `
+    <div class="qrow ${isDone ? 'is-done' : ''} ${isPegging ? 'is-pegging' : ''}" style="--d:${pegDelay}ms">
+      <button type="button" class="qrow-summary" aria-expanded="${isExpanded}" data-pid="${escapeAttr(p.id)}" onclick="togglePromptAccordion(this.dataset.pid)">
+        <span class="hole" aria-hidden="true"></span>
+        <span class="qrow-main">
+          <span class="step-pill">${p.step_number || '?'}/${p.episode_total_steps || '?'}</span>
+          <span class="qtype">${typeIconHtml(p.type)}${escapeHtml(typeLabel(p.type))}</span>
+          <span style="font-weight:600; font-size:0.9rem;">${escapeHtml(p.scene)}</span>
+          <span class="qname-wrap">
+            <span class="qname-stem">${escapeHtml(cleanFileName)}</span>
+            ${expectedFmt ? `<span class="fmt-pill" title="Save/upload in ${escapeAttr(expectedFmt)} format">${escapeHtml(expectedFmt)}</span>` : ''}
+          </span>
+        </span>
+        <span style="display:flex; align-items:center; gap:8px;">
+          <span class="qstatus-pill">${isDone ? 'Done' : 'Waiting'}</span>
+          ${chevron}
+        </span>
+      </button>
+
+      <div class="acc-panel ${isExpanded ? 'open' : ''}" data-prompt-panel="${escapeAttr(p.id)}">
+        <div class="acc-inner">
+          <div class="qrow-detail">
+            <div class="qdetail-meta">
+              <span><strong>Tool:</strong> ${escapeHtml(modelStr || p.target_tool || (toolLower || 'Gemini / Flow'))}</span>
+              <span class="qdetail-file">
+                <span style="color:var(--ink-muted);">Save as:</span>
+                <code class="qname-stem">${escapeHtml(cleanFileName)}</code>
+                <button type="button" class="link-btn" data-copy="${escapeAttr(cleanFileName)}" onclick="copyText(this.dataset.copy, 'File name')">Copy name</button>
+              </span>
+            </div>
+
+            <div class="qprompt-box">${escapeHtml(p.prompt_text || '')}</div>
+            ${inlineMediaHtml}
+
+            <div class="qdetail-foot">
+              <div class="chips-row">
+                ${specs.map((s) => `<span class="spec-chip">${escapeHtml(s)}</span>`).join('')}
+                ${p.fulfilled_file ? `<span class="spec-chip" style="border-color:var(--teal);">Uploaded: ${escapeHtml(p.fulfilled_file)}</span>` : ''}
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${p.type === 'voice'
+                  ? `<button type="button" class="btn btn-small" data-pid="${escapeAttr(p.id)}" onclick="copyVoiceLineById(this.dataset.pid)">Copy Spoken Line</button>`
+                  : `<button type="button" class="btn btn-small" data-pid="${escapeAttr(p.id)}" onclick="copyPromptById(this.dataset.pid)">Copy Prompt</button>`
+                }
+                <button type="button" class="btn btn-small ${isDone ? '' : 'btn-primary'}" data-pid="${escapeAttr(p.id)}" onclick="openUploadModalById(this.dataset.pid)">
+                  ${isDone ? 'Replace File' : 'Upload File'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   `;
 }
 
-function setPromptFilter(category, val) {
-  if (category === 'status') state.promptStatusFilter = val;
-  if (category === 'type') state.promptTypeFilter = val;
-  renderCurrentScreen();
+let promptSearchTimer = null;
+function debouncedPromptSearch(val) {
+  state.promptFilters.search = val;
+  state.promptPage = 1;
+  clearTimeout(promptSearchTimer);
+  promptSearchTimer = setTimeout(async () => {
+    await renderPromptQueue(document.getElementById('screen-content'));
+    const inp = document.getElementById('prompt-search-input');
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  }, 220);
 }
 
-function handlePromptSearch(val) {
-  state.promptSearch = val;
-  renderCurrentScreen();
+function setPromptStatusFilter(val) {
+  state.promptFilters.status = val;
+  state.promptPage = 1;
+  saveUiState();
+  renderPromptQueue(document.getElementById('screen-content'));
 }
 
-async function copyPromptText(promptId) {
-  const el = document.getElementById(`prompt-text-${promptId}`);
-  if (!el) return;
-  const text = el.innerText;
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast('Prompt copied to clipboard! Ready to paste into Gemini / Flow');
-  } catch (err) {
-    showToast('Prompt selected — Press Ctrl+C to copy');
+function setPromptTypeFilter(val) {
+  state.promptFilters.type = val;
+  state.promptPage = 1;
+  saveUiState();
+  renderPromptQueue(document.getElementById('screen-content'));
+}
+
+function setPromptEpisodeFilter(val) {
+  state.promptFilters.episodeId = val;
+  state.promptPage = 1;
+  if (val !== 'all') {
+    state.toggledEpisodeIds.add(val);
+    state.expandedEpisodeIds.add(val);
+  }
+  saveUiState();
+  renderPromptQueue(document.getElementById('screen-content'));
+}
+
+function setPromptPage(page) {
+  state.promptPage = page;
+  saveUiState();
+  renderPromptQueue(document.getElementById('screen-content'));
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function toggleEpisodeGroup(epId) {
+  state.toggledEpisodeIds.add(epId);
+  const willOpen = !state.expandedEpisodeIds.has(epId);
+  if (willOpen) {
+    state.expandedEpisodeIds.add(epId);
+  } else {
+    state.expandedEpisodeIds.delete(epId);
+  }
+  saveUiState();
+  // Smooth in-place toggle without rebuilding the DOM
+  const panel = document.querySelector(`[data-ep-panel="${CSS.escape(epId)}"]`);
+  const btn = document.querySelector(`.ep-group-head[data-eid="${CSS.escape(epId)}"]`);
+  const lbl = document.querySelector(`[data-ep-toggle-lbl="${CSS.escape(epId)}"] span`);
+  if (panel && btn) {
+    panel.classList.toggle('open', willOpen);
+    btn.setAttribute('aria-expanded', String(willOpen));
+    if (lbl) lbl.textContent = willOpen ? 'Collapse' : 'Expand';
+    return;
+  }
+  renderPromptQueue(document.getElementById('screen-content'));
+}
+
+function toggleAllVisibleEpisodes(expand) {
+  const groups = groupPromptsByEpisode(state.prompts);
+  const startIdx = (state.promptPage - 1) * EP_PAGE_SIZE;
+  const paged = groups.slice(startIdx, startIdx + EP_PAGE_SIZE);
+  for (const g of paged) {
+    state.toggledEpisodeIds.add(g.episode_id);
+    if (expand) state.expandedEpisodeIds.add(g.episode_id);
+    else state.expandedEpisodeIds.delete(g.episode_id);
+    const panel = document.querySelector(`[data-ep-panel="${CSS.escape(g.episode_id)}"]`);
+    const btn = document.querySelector(`.ep-group-head[data-eid="${CSS.escape(g.episode_id)}"]`);
+    const lbl = document.querySelector(`[data-ep-toggle-lbl="${CSS.escape(g.episode_id)}"] span`);
+    if (panel && btn) {
+      panel.classList.toggle('open', expand);
+      btn.setAttribute('aria-expanded', String(expand));
+      if (lbl) lbl.textContent = expand ? 'Collapse' : 'Expand';
+    }
   }
 }
 
-// Upload Modal Handler
-function openUploadModal(promptId, epTitle, scene) {
-  const modal = document.getElementById('upload-modal');
+function togglePromptAccordion(promptId) {
+  const willOpen = !state.expandedPromptIds.has(promptId);
+  if (willOpen) {
+    state.expandedPromptIds.add(promptId);
+  } else {
+    state.expandedPromptIds.delete(promptId);
+  }
+  // Smooth in-place toggle without rebuilding the DOM
+  const panel = document.querySelector(`[data-prompt-panel="${CSS.escape(promptId)}"]`);
+  const btn = document.querySelector(`.qrow-summary[data-pid="${CSS.escape(promptId)}"]`);
+  if (panel && btn) {
+    panel.classList.toggle('open', willOpen);
+    btn.setAttribute('aria-expanded', String(willOpen));
+    return;
+  }
+  renderPromptQueue(document.getElementById('screen-content'));
+}
+
+function toggleEpisodePromptDetails(epId, expand) {
+  const epPrompts = state.prompts.filter((p) => p.episode_id === epId);
+  for (const p of epPrompts) {
+    if (expand) state.expandedPromptIds.add(p.id);
+    else state.expandedPromptIds.delete(p.id);
+    const panel = document.querySelector(`[data-prompt-panel="${CSS.escape(p.id)}"]`);
+    const btn = document.querySelector(`.qrow-summary[data-pid="${CSS.escape(p.id)}"]`);
+    if (panel && btn) {
+      panel.classList.toggle('open', expand);
+      btn.setAttribute('aria-expanded', String(expand));
+    }
+  }
+}
+
+function copyPromptById(promptId) {
+  const p = state.prompts.find((x) => x.id === promptId);
+  if (p) copyText(p.prompt_text || '', 'Prompt');
+}
+
+function copyVoiceLineById(promptId) {
+  const p = state.prompts.find((x) => x.id === promptId);
+  if (!p) return;
+  const raw = String(p.prompt_text || '');
+  const spoken = raw
+    .split(/\n\s*\[Delivery Cues:/i)[0]
+    .trim()
+    .replace(/^["“]+|["”]+$/g, '')
+    .trim();
+  copyText(spoken || raw, 'Spoken line');
+}
+
+function focusEpisodeInQueue(epId) {
+  state.promptFilters.episodeId = epId;
+  state.promptFilters.status = 'all';
+  state.expandedEpisodeIds.add(epId);
+  navigateTo('prompt-queue');
+}
+
+function openTrackerForEpisode(epId) {
+  state.epTrackerFilter = 'all';
+  state.epTrackerSearch = '';
+  state.toggledTrackerEpIds.add(epId);
+  state.expandedTrackerEpIds.add(epId);
+  delete state.trackerStoryboards[epId];
+  navigateTo('episode-tracker');
+}
+
+function dismissZipReceipt() {
+  state.lastZipReceipt = null;
+  renderPromptQueue(document.getElementById('screen-content'));
+}
+
+function handleInlineZipDrop(e) {
+  e.preventDefault();
+  e.currentTarget.classList.remove('is-over');
+  const files = Array.from(e.dataTransfer?.files || []);
+  if (files.length) uploadBulkFilesDirectly(files, state.promptFilters.episodeId);
+}
+
+async function uploadBulkFilesDirectly(fileList, episodeId = 'all') {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+
+  if (files.length === 1 && files[0].name.toLowerCase().endsWith('.zip')) {
+    return uploadZipDirectly(files[0], episodeId);
+  }
+
+  const formData = new FormData();
+  for (const f of files) {
+    formData.append('files', f);
+  }
+  if (episodeId && episodeId !== 'all') formData.append('episode_id', episodeId);
+
+  try {
+    showToast(`Auto-matching ${files.length} file(s)...`);
+    const res = await apiJson('/api/prompts/bulk-upload-files', {
+      method: 'POST',
+      body: formData,
+      loaderLabel: `Auto-assigning ${files.length} file(s)...`
+    });
+    state.lastZipReceipt = res;
+    state.justPeggedIds = new Set((res.matched_items || []).map((m) => m.prompt_id));
+    if ((res.fulfilled_count || 0) > 0 && state.promptFilters.status === 'pending') {
+      state.promptFilters.status = 'all';
+    }
+    if (Array.isArray(res.affected_episodes)) {
+      res.affected_episodes.forEach((epId) => {
+        state.toggledEpisodeIds.add(epId);
+        state.expandedEpisodeIds.add(epId);
+      });
+    }
+    showToast(`Auto-fulfilled ${res.fulfilled_count || 0} prompt(s) from ${files.length} file(s)`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function uploadZipDirectly(file, episodeId = 'all') {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (episodeId && episodeId !== 'all') formData.append('episode_id', episodeId);
+
+  try {
+    showToast(`Unpacking ${file.name}...`);
+    const res = await apiJson('/api/prompts/bulk-upload-zip', {
+      method: 'POST',
+      body: formData
+    });
+    state.lastZipReceipt = res;
+    state.justPeggedIds = new Set((res.matched_items || []).map((m) => m.prompt_id));
+    if ((res.fulfilled_count || 0) > 0 && state.promptFilters.status === 'pending') {
+      state.promptFilters.status = 'all';
+    }
+    if (Array.isArray(res.affected_episodes)) {
+      res.affected_episodes.forEach((epId) => {
+        state.toggledEpisodeIds.add(epId);
+        state.expandedEpisodeIds.add(epId);
+      });
+    }
+    showToast(`Fulfilled ${res.fulfilled_count || 0} prompt(s) from ${file.name}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/* =========================================================
+   SCREEN 3: EPISODE TRACKER
+   ========================================================= */
+
+async function renderEpisodeTracker(container) {
+  const filter = state.epTrackerFilter || 'all';
+  const episodes = await apiJson(`/api/episodes?filter=${encodeURIComponent(filter)}`);
+  state.episodes = Array.isArray(episodes) ? episodes : [];
+
+  const searchQ = (state.epTrackerSearch || '').trim().toLowerCase();
+  const filtered = searchQ
+    ? state.episodes.filter((ep) =>
+        `${ep.id} ${ep.title} ${ep.stage} ${ep.scheduled_date || ''}`.toLowerCase().includes(searchQ)
+      )
+    : state.episodes;
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / EP_PAGE_SIZE));
+  if (state.epTrackerPage > totalPages) state.epTrackerPage = totalPages;
+  if (state.epTrackerPage < 1) state.epTrackerPage = 1;
+  const start = (state.epTrackerPage - 1) * EP_PAGE_SIZE;
+  const pageEps = filtered.slice(start, start + EP_PAGE_SIZE);
+
+  // Auto-open once if only 1 episode exists in view
+  if (pageEps.length === 1) {
+    const onlyId = pageEps[0].id;
+    if (!state.toggledTrackerEpIds.has(onlyId)) {
+      state.toggledTrackerEpIds.add(onlyId);
+      state.expandedTrackerEpIds.add(onlyId);
+    }
+  }
+
+  // Prefetch storyboards silently for expanded episodes without flashing global loader
+  const needFetch = pageEps.filter((ep) => state.expandedTrackerEpIds.has(ep.id) && !state.trackerStoryboards[ep.id]);
+  if (needFetch.length) {
+    Promise.all(
+      needFetch.map((ep) =>
+        apiJson(`/api/episodes/${encodeURIComponent(ep.id)}/storyboard`, { silentLoader: true })
+          .then((sb) => { state.trackerStoryboards[ep.id] = sb; })
+          .catch(() => { state.trackerStoryboards[ep.id] = { scenes: [] }; })
+      )
+    ).then(() => {
+      if (state.currentRoute === 'episode-tracker') renderEpisodeTracker(document.getElementById('screen-content'));
+    });
+  }
+
+  const listHtml = pageEps.map((ep) => {
+    const isOpen = state.expandedTrackerEpIds.has(ep.id);
+    const curIdx = stageIndexForEpisode(ep);
+    const total = Number(ep.total_prompts || 0);
+    const done = Number(ep.fulfilled_prompts || 0);
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    const allFulfilled = total > 0 && done >= total;
+    const isComplete = allFulfilled || Boolean(ep.output_file);
+    const isAssembling = state.assemblingEpId === ep.id;
+    const asmRes = state.lastAssemblyResult[ep.id];
+    const sb = state.trackerStoryboards[ep.id];
+
+    let asmBannerHtml = '';
+    if (asmRes) {
+      if (asmRes.status === 'error') {
+        asmBannerHtml = `
+          <div class="vault-err" style="margin-top:var(--s3);">
+            <div><strong>Assembly Error:</strong> ${escapeHtml(asmRes.message || 'Unknown error')}</div>
+            ${asmRes.error_detail ? `<div style="margin-top:4px; font-family:var(--font-mono); font-size:0.78rem; font-weight:400;">${escapeHtml(asmRes.error_detail)}</div>` : ''}
+          </div>
+        `;
+      } else {
+        asmBannerHtml = `
+          <div class="notice" style="margin-top:var(--s3);">
+            <div class="msg">${escapeHtml(asmRes.message || 'Assembly updated')}</div>
+            ${asmRes.output_file ? `<button type="button" class="btn btn-small btn-teal" data-eid="${escapeAttr(ep.id)}" onclick="openFinalVideoPreview(this.dataset.eid)">Fullscreen Player</button>` : ''}
+          </div>
+        `;
+      }
+    }
+
+    const vidVer = state.renderVersions[ep.id] || ep.output_version || sb?.output_version || '1';
+    const vidUrl = ep.output_file ? `${resolveAssetUrl(ep.output_file)}?t=${encodeURIComponent(vidVer)}` : '';
+    const musicVer = state.musicVersions[ep.id] || sb?.music_version || '1';
+    const musicUrl = sb?.music_file ? `${resolveAssetUrl(sb.music_file)}?t=${encodeURIComponent(musicVer)}` : '';
+    const epEdits = sb?.video_edits || ep.video_edits || {};
+    const voiceVol = Number(epEdits.voice_volume ?? 1.0);
+    const musicVol = Number(sb?.music_volume ?? ep.music_volume ?? 0.22);
+    const voicePct = Math.round(voiceVol * 100);
+    const musicPct = Math.round(musicVol * 100);
+    const activeEditTags = [];
+    if (Math.abs(Number(epEdits.zoom ?? 1.0) - 1.0) > 0.01) activeEditTags.push(`Zoom ${Number(epEdits.zoom).toFixed(2)}x`);
+    if (Math.abs(Number(epEdits.speed ?? 1.0) - 1.0) > 0.01) activeEditTags.push(`Speed ${Number(epEdits.speed).toFixed(2)}x`);
+    if (epEdits.color_preset && epEdits.color_preset !== 'none') activeEditTags.push(`Look: ${epEdits.color_preset}`);
+    if (Number(epEdits.trim_start || 0) > 0.01 || epEdits.trim_end != null) activeEditTags.push(`Video Cut`);
+    if (Number(epEdits.music_start || 0) > 0.01 || epEdits.music_end != null) activeEditTags.push(`Audio Cut`);
+
+    const bodyHtml = isOpen ? `
+      <div class="ep-body" style="background:var(--paper); padding:var(--s4) var(--s5);">
+        <ol class="strip" aria-label="Production stages">
+          ${PIPELINE_STAGES.map((st, idx) => {
+            const cls = idx < curIdx ? 'done' : idx === curIdx ? 'current' : '';
+            return `<li class="${cls}"><span class="peg-dot"></span><span class="stage">${escapeHtml(st)}</span></li>`;
+          }).join('')}
+        </ol>
+
+        <div class="tracker-workbench">
+          <div class="tracker-video-box">
+            ${(state.assemblingEpId === ep.id || state.remixingEpId === ep.id) ? `
+              <div class="stage-loader">
+                <span class="ui-spinner"></span>
+                <span>${state.assemblingEpId === ep.id ? 'Assembling video...' : 'Updating audio mix...'}</span>
+              </div>
+            ` : ''}
+            ${vidUrl ? `
+              <video id="ep-video-player-${escapeAttr(ep.id)}" controls playsinline preload="metadata" src="${escapeAttr(vidUrl)}"></video>
+              <div style="width:100%; padding:8px 10px; background:var(--pine); color:var(--paper); display:flex; justify-content:space-between; align-items:center; font-size:0.76rem;">
+                <span>final_render.mp4</span>
+                <a href="${escapeAttr(resolveAssetUrl(ep.output_file))}" download="final_render.mp4" style="color:var(--teal); font-weight:700; text-decoration:none;">Download MP4</a>
+              </div>
+            ` : `
+              <div class="tracker-video-empty">
+                <strong>No Final Render Yet</strong>
+                <span>Upload scene media in Prompt Queue, then click Assemble Final Cut to preview your 9:16 edit right here.</span>
+              </div>
+            `}
+          </div>
+
+          <div class="tracker-side">
+            <div class="tracker-meta-box">
+              <div><strong>Topic:</strong> ${escapeHtml(ep.topic || ep.title)}</div>
+              <div style="color:var(--ink-muted);"><strong>Angle:</strong> ${escapeHtml(ep.angle || '—')}</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+                <span class="spec-chip">Duration: ${escapeHtml(ep.target_duration || '45s')}</span>
+                ${ep.score ? `<span class="spec-chip">Hook Score: ${escapeHtml(ep.score)}/100</span>` : ''}
+                ${ep.scheduled_date ? `<span class="spec-chip">Scheduled: ${escapeHtml(ep.scheduled_date)}</span>` : ''}
+                ${activeEditTags.map((t) => `<span class="spec-chip" style="border-color:var(--teal); color:var(--pine);">${escapeHtml(t)}</span>`).join('')}
+              </div>
+            </div>
+
+            <div class="tracker-music-bar">
+              <div class="tracker-music-top">
+                <div class="music-info">
+                  <strong>Audio Mix &amp; Backing Track ${sb?.music_name ? `· ${escapeHtml(sb.music_name)}` : ''}</strong>
+                  <span id="ep-music-sub-${escapeAttr(ep.id)}" style="font-size:0.76rem; color:var(--ink-muted);">
+                    Voice: ${voicePct}%${sb?.music_file ? ` · Music: ${musicPct}% (auto-loops &amp; fades)` : ' · No BGM attached'}
+                    ${ep.output_file ? ' · Synced with video' : ''}
+                  </span>
+                </div>
+                <div class="music-acts">
+                  ${sb?.music_file ? `
+                    <button type="button" class="btn btn-small" onclick="clearEpisodeMusic('${escapeAttr(ep.id)}')">Remove</button>
+                  ` : ''}
+                  <label class="btn btn-small" style="margin:0; cursor:pointer;">
+                    ${sb?.music_file ? 'Replace Track' : 'Attach Audio'}
+                    <input type="file" accept=".mp3,.wav,.m4a,.aac,.ogg" class="hidden" onchange="if(this.files[0]) uploadEpisodeMusic('${escapeAttr(ep.id)}', this.files[0])" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="tracker-audio-sliders">
+                <label class="tracker-audio-slider-row">
+                  <span class="tracker-audio-slider-head">
+                    <span>Voiceover Level</span>
+                    <span id="ep-card-voice-pct-${escapeAttr(ep.id)}">${voicePct}%</span>
+                  </span>
+                  <input
+                    id="ep-card-voice-slider-${escapeAttr(ep.id)}"
+                    type="range" min="0" max="1.6" step="0.01" value="${voiceVol}"
+                    oninput="previewCardAudioSliders('${escapeAttr(ep.id)}')"
+                    onchange="applyCardAudioLevels('${escapeAttr(ep.id)}')"
+                  />
+                </label>
+                <label class="tracker-audio-slider-row ${sb?.music_file ? '' : 'is-disabled-group'}" ${sb?.music_file ? '' : 'title="Add audio track first"'}>
+                  <span class="tracker-audio-slider-head">
+                    <span>Music Track Level</span>
+                    <span id="ep-card-music-pct-${escapeAttr(ep.id)}">${musicPct}%</span>
+                  </span>
+                  <input
+                    id="ep-card-music-slider-${escapeAttr(ep.id)}"
+                    type="range" min="0" max="1.0" step="0.01" value="${musicVol}"
+                    ${sb?.music_file ? '' : 'disabled title="Add audio track first"'}
+                    oninput="previewCardAudioSliders('${escapeAttr(ep.id)}')"
+                    onchange="applyCardAudioLevels('${escapeAttr(ep.id)}')"
+                  />
+                </label>
+              </div>
+
+              ${musicUrl ? `
+                <audio
+                  id="ep-music-player-${escapeAttr(ep.id)}"
+                  class="tracker-music-player"
+                  controls
+                  preload="metadata"
+                  data-vol="${musicVol}"
+                  onloadedmetadata="this.volume=Math.max(0.0,Math.min(1,levelRatioToGain(Number(this.dataset.vol??0.22))))"
+                  onplay="this.volume=Math.max(0.0,Math.min(1,levelRatioToGain(Number(this.dataset.vol??0.22))))"
+                  src="${escapeAttr(musicUrl)}"
+                ></audio>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        ${asmBannerHtml}
+
+        <div class="ep-actions">
+          <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openStoryboardModal(this.dataset.eid)">Preview All Files</button>
+            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="focusEpisodeInQueue(this.dataset.eid)">Prompts &amp; Files</button>
+            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openScriptByEpisode(this.dataset.eid)">Edit Script</button>
+            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openBulkUploadModal(this.dataset.eid)">Upload Files</button>
+            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openEditEpisodeModal(this.dataset.eid)">Edit Video / Audio</button>
+            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openAssignDateModal(this.dataset.eid)">Schedule</button>
+            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openPublishEpisodeModal(this.dataset.eid)">Mark Published</button>
+            <button type="button" class="link-btn" style="color:var(--coral);" data-eid="${escapeAttr(ep.id)}" onclick="deleteEpisodeById(this.dataset.eid)">Delete</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            ${allFulfilled
+              ? `<button type="button" class="btn btn-primary btn-small" ${isAssembling ? 'disabled' : ''} data-eid="${escapeAttr(ep.id)}" onclick="triggerEpisodeAssembly(this.dataset.eid)">${isAssembling ? 'Creating Video...' : (ep.output_file ? 'Rebuild Final Video' : 'Create Final Video')}</button>`
+              : (done > 0
+                  ? `<button type="button" class="btn btn-small" ${isAssembling ? 'disabled' : ''} data-eid="${escapeAttr(ep.id)}" onclick="triggerEpisodeAssembly(this.dataset.eid)">${isAssembling ? 'Creating Video...' : `Build with Available (${done}/${total})`}</button>`
+                  : `<span style="font-size:0.8rem; color:var(--ink-muted);">Upload scene images, videos &amp; voice files to create video</span>`)
+            }
+            ${ep.output_file ? `
+              <button type="button" class="btn btn-teal btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openYoutubeUploadModal(this.dataset.eid)">Upload to YouTube →</button>
+            ` : ''}
+            ${ep.youtube_url ? `<a class="link-btn" href="${escapeAttr(ep.youtube_url)}" target="_blank" rel="noopener">YouTube ↗</a>` : ''}
+          </div>
+        </div>
+      </div>
+    ` : '';
+
+    return `
+      <section class="ep-group ${isComplete ? 'is-complete' : ''}">
+        <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(ep.id)}" onclick="toggleTrackerEpisode(this.dataset.eid)">
+          <div>
+            <div class="ep-title-row">
+              <h2><span class="code">${escapeHtml(ep.id)}</span>${escapeHtml(ep.title)}</h2>
+              <span class="spec-chip">${escapeHtml(ep.stage || 'Draft')}</span>
+              ${ep.output_file ? `<span class="spec-chip" style="border-color:var(--teal);">MP4 Ready</span>` : ''}
+            </div>
+            <div class="ep-sub">${ep.scheduled_date ? `Scheduled ${escapeHtml(ep.scheduled_date)} · ` : ''}${escapeHtml(ep.target_duration || '45s')} target</div>
+          </div>
+          <div class="ep-right">
+            <div class="ep-prog">
+              <div class="ep-prog-text">
+                <span>${done} of ${total} fulfilled</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="ep-prog-bar"><span style="width:${pct}%"></span></div>
+            </div>
+            <span class="btn btn-small">${isOpen ? 'Collapse' : 'Open Preview'}</span>
+          </div>
+        </button>
+        ${bodyHtml}
+      </section>
+    `;
+  }).join('');
+
+  container.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>My Videos</h1>
+        <p class="sub">Track every video from script and file uploads to final video build and YouTube publish.</p>
+      </div>
+      <div class="head-acts">
+        <button type="button" class="btn" onclick="syncPipelineFromDisk()">Refresh Folders</button>
+        <button type="button" class="btn btn-primary" onclick="openCreateEpisodeModal()">+ New Video / Short</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Episode stage filter">
+        <button type="button" aria-pressed="${filter === 'all'}" onclick="setTrackerFilter('all')">All</button>
+        <button type="button" aria-pressed="${filter === 'media-pending'}" onclick="setTrackerFilter('media-pending')">Needs Files</button>
+        <button type="button" aria-pressed="${filter === 'in-assembly'}" onclick="setTrackerFilter('in-assembly')">Ready to Build</button>
+        <button type="button" aria-pressed="${filter === 'ready'}" onclick="setTrackerFilter('ready')">Scheduled / Ready</button>
+      </div>
+      <input type="search" id="tracker-search-input" placeholder="Search video by ID or title..." value="${escapeAttr(state.epTrackerSearch)}" oninput="debouncedTrackerSearch(this.value)" style="flex:1; min-width:190px;" />
+    </div>
+
+    <div class="ep-stack">
+      ${pageEps.length ? listHtml : `
+        <div class="panel">
+          <div class="calm">
+            <div class="pegrow"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <p><strong>No episodes match this filter.</strong></p>
+            <div class="acts">
+              ${filter !== 'all' || state.epTrackerSearch ? `<button type="button" class="btn" onclick="state.epTrackerSearch=''; setTrackerFilter('all')">Reset filters</button>` : ''}
+              <button type="button" class="btn btn-primary" onclick="openCreateEpisodeModal()">+ New Short</button>
+            </div>
+          </div>
+        </div>
+      `}
+    </div>
+
+    ${filtered.length > EP_PAGE_SIZE ? `
+      <div class="pager">
+        <span>Showing ${start + 1}–${Math.min(start + EP_PAGE_SIZE, filtered.length)} of ${filtered.length} episodes</span>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-small" ${state.epTrackerPage <= 1 ? 'disabled' : ''} onclick="state.epTrackerPage--; saveUiState(); renderEpisodeTracker(document.getElementById('screen-content'))">Previous</button>
+          <button type="button" class="btn btn-small" ${state.epTrackerPage >= totalPages ? 'disabled' : ''} onclick="state.epTrackerPage++; saveUiState(); renderEpisodeTracker(document.getElementById('screen-content'))">Next</button>
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
+let trackerSearchTimer = null;
+function debouncedTrackerSearch(val) {
+  state.epTrackerSearch = val;
+  state.epTrackerPage = 1;
+  clearTimeout(trackerSearchTimer);
+  trackerSearchTimer = setTimeout(async () => {
+    await renderEpisodeTracker(document.getElementById('screen-content'));
+    const inp = document.getElementById('tracker-search-input');
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  }, 180);
+}
+
+function setTrackerFilter(val) {
+  state.epTrackerFilter = val;
+  state.epTrackerPage = 1;
+  saveUiState();
+  renderEpisodeTracker(document.getElementById('screen-content'));
+}
+
+function toggleTrackerEpisode(epId) {
+  state.toggledTrackerEpIds.add(epId);
+  if (state.expandedTrackerEpIds.has(epId)) {
+    state.expandedTrackerEpIds.delete(epId);
+  } else {
+    state.expandedTrackerEpIds.add(epId);
+    delete state.trackerStoryboards[epId];
+  }
+  saveUiState();
+  renderEpisodeTracker(document.getElementById('screen-content'));
+}
+
+async function triggerEpisodeAssembly(epId) {
+  state.assemblingEpId = epId;
+  state.toggledTrackerEpIds.add(epId);
+  state.expandedTrackerEpIds.add(epId);
+  await renderCurrentRoute();
+  try {
+    showToast(`Starting video assembly for ${epId}...`);
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/assemble`, { method: 'POST' });
+    state.lastAssemblyResult[epId] = res;
+    delete state.trackerStoryboards[epId];
+    if (res.status === 'error') {
+      showToast(res.error_detail || res.message || `Assembly failed for ${epId}`);
+    } else {
+      state.renderVersions[epId] = res.output_version || Date.now();
+      showToast(res.message || `Assembly finished for ${epId}`);
+    }
+  } catch (err) {
+    state.lastAssemblyResult[epId] = { status: 'error', message: err.message };
+    showToast(`Assembly blocked: ${err.message}`);
+  } finally {
+    state.assemblingEpId = null;
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  }
+}
+
+function releaseEpisodeMediaHandles(epId) {
+  const audioEl = document.getElementById(`ep-music-player-${epId}`);
+  if (audioEl) {
+    try {
+      audioEl.pause();
+      audioEl.removeAttribute('src');
+      audioEl.load();
+    } catch {}
+  }
+  const vidEl = document.getElementById(`ep-video-player-${epId}`);
+  if (vidEl) {
+    try {
+      vidEl.pause();
+      vidEl.removeAttribute('src');
+      vidEl.load();
+    } catch {}
+  }
+}
+
+async function autoRemixVideoAudioIfRendered(epId) {
+  const ep = state.episodes.find((x) => x.id === epId);
+  const sb = state.trackerStoryboards[epId];
+  const hasOutput = Boolean(ep?.output_file || sb?.output_file);
+  if (!hasOutput) return null;
+  const sub = document.getElementById(`ep-music-sub-${epId}`);
+  if (sub) sub.textContent = 'Updating final_render.mp4 audio mix (wait a moment)...';
+  state.remixingEpId = epId;
+  releaseEpisodeMediaHandles(epId);
+  await renderEpisodeTracker(document.getElementById('screen-content'));
+  try {
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/music/remix`, { method: 'POST' });
+    const newVer = res.output_version || Date.now();
+    state.renderVersions[epId] = newVer;
+    state.lastAssemblyResult[epId] = res;
+    delete state.trackerStoryboards[epId];
+    showToast(res.message || `Updated final_render.mp4 audio for ${epId}`);
+    return res;
+  } finally {
+    state.remixingEpId = null;
+  }
+}
+
+async function uploadEpisodeMusic(epId, file) {
+  const existingVol = state.trackerStoryboards[epId]?.music_volume;
+  const formData = new FormData();
+  formData.append('file', file);
+  if (existingVol !== undefined && existingVol !== null) {
+    formData.append('volume', String(existingVol));
+  }
+  try {
+    showToast(`Uploading music track ${file.name} & syncing video...`);
+    releaseEpisodeMediaHandles(epId);
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/music`, { method: 'POST', body: formData });
+    state.musicVersions[epId] = res.music_version || Date.now();
+    const ep = state.episodes.find((x) => x.id === epId);
+    const hasOutput = Boolean(ep?.output_file || state.trackerStoryboards[epId]?.output_file);
+    delete state.trackerStoryboards[epId];
+    if (hasOutput) {
+      await autoRemixVideoAudioIfRendered(epId);
+    } else {
+      showToast(`Attached ${file.name} — preview below or click Assemble Final Cut to mix into MP4!`);
+    }
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(`Music update error: ${err.message}`);
+    await renderCurrentRoute();
+  }
+}
+
+function previewCardAudioSliders(epId) {
+  const vSlider = document.getElementById(`ep-card-voice-slider-${epId}`);
+  const mSlider = document.getElementById(`ep-card-music-slider-${epId}`);
+  const vVal = Number(vSlider?.value ?? 1.0);
+  const mVal = Number(mSlider?.value ?? 0.22);
+  const vBadge = document.getElementById(`ep-card-voice-pct-${epId}`);
+  const mBadge = document.getElementById(`ep-card-music-pct-${epId}`);
+  if (vBadge) vBadge.textContent = `${Math.round(vVal * 100)}%`;
+  if (mBadge) mBadge.textContent = `${Math.round(mVal * 100)}%`;
+  const player = document.getElementById(`ep-music-player-${epId}`);
+  if (player) {
+    player.dataset.vol = String(mVal);
+    player.volume = Math.max(0.0, Math.min(1.0, levelRatioToGain(mVal)));
+  }
+}
+
+async function applyCardAudioLevels(epId) {
+  const vSlider = document.getElementById(`ep-card-voice-slider-${epId}`);
+  const mSlider = document.getElementById(`ep-card-music-slider-${epId}`);
+  const voiceVol = Math.max(0.0, Math.min(1.6, Number(vSlider?.value ?? 1.0)));
+  const musicVol = Math.max(0.0, Math.min(1.0, Number(mSlider?.value ?? 0.22)));
+  const ep = state.episodes.find((x) => x.id === epId);
+  const sb = state.trackerStoryboards[epId];
+  const hasOutput = Boolean(ep?.output_file || sb?.output_file);
+  const sub = document.getElementById(`ep-music-sub-${epId}`);
+  if (sub) sub.textContent = `Voice: ${Math.round(voiceVol * 100)}% · Music: ${Math.round(musicVol * 100)}% · Syncing video...`;
+
+  try {
+    if (hasOutput) {
+      const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/edits`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice_volume: voiceVol, music_volume: musicVol }),
+        loaderLabel: `Syncing audio (${Math.round(voiceVol * 100)}% voice / ${Math.round(musicVol * 100)}% music)...`
+      });
+      const newVer = res.output_version || Date.now();
+      state.renderVersions[epId] = newVer;
+      state.lastAssemblyResult[epId] = res;
+      if (ep) {
+        ep.music_volume = musicVol;
+        ep.video_edits = res.video_edits || { ...(ep.video_edits || {}), voice_volume: voiceVol };
+        ep.output_version = newVer;
+      }
+      if (sb) {
+        sb.music_volume = musicVol;
+        sb.video_edits = res.video_edits || { ...(sb.video_edits || {}), voice_volume: voiceVol };
+        sb.output_version = newVer;
+      }
+      // Smoothly swap video src in place without wiping the screen or forcing a refresh
+      const vidEl = document.getElementById(`ep-video-player-${epId}`);
+      if (vidEl && res.output_file) {
+        const wasPlaying = !vidEl.paused;
+        const curTime = vidEl.currentTime || 0;
+        vidEl.pause();
+        vidEl.src = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
+        vidEl.load();
+        vidEl.addEventListener('loadedmetadata', () => {
+          try {
+            if (curTime > 0 && curTime < vidEl.duration) vidEl.currentTime = curTime;
+            if (wasPlaying) vidEl.play().catch(() => {});
+          } catch {}
+        }, { once: true });
+      }
+      if (sub) {
+        sub.textContent = `Voice: ${Math.round(voiceVol * 100)}%${sb?.music_file ? ` · Music: ${Math.round(musicVol * 100)}%` : ''} · Synced with video`;
+      }
+      showToast(`Audio synced: Voice ${Math.round(voiceVol * 100)}% · Music ${Math.round(musicVol * 100)}%`);
+    } else {
+      await apiJson(`/api/episodes/${encodeURIComponent(epId)}/music/volume`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ volume: musicVol })
+      });
+      if (ep) ep.music_volume = musicVol;
+      if (sb) sb.music_volume = musicVol;
+      if (sub) sub.textContent = `Voice: ${Math.round(voiceVol * 100)}% · Music: ${Math.round(musicVol * 100)}%`;
+      showToast(`Saved audio levels (will bake on Assemble)`);
+    }
+  } catch (err) {
+    showToast(`Audio sync error: ${err.message}`);
+  }
+}
+
+async function updateEpisodeMusicVol(epId, volumeVal) {
+  const mSlider = document.getElementById(`ep-card-music-slider-${epId}`);
+  if (mSlider) mSlider.value = String(volumeVal);
+  previewCardAudioSliders(epId);
+  await applyCardAudioLevels(epId);
+}
+
+async function clearEpisodeMusic(epId) {
+  try {
+    showToast(`Removing music from ${epId} & updating video...`);
+    releaseEpisodeMediaHandles(epId);
+    await apiJson(`/api/episodes/${encodeURIComponent(epId)}/music`, { method: 'DELETE' });
+    const ep = state.episodes.find((x) => x.id === epId);
+    const hasOutput = Boolean(ep?.output_file || state.trackerStoryboards[epId]?.output_file);
+    delete state.musicVersions[epId];
+    if (hasOutput) {
+      await autoRemixVideoAudioIfRendered(epId);
+    } else {
+      delete state.trackerStoryboards[epId];
+      showToast(`Removed background music from ${epId}`);
+    }
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(`Remove music error: ${err.message}`);
+    await renderCurrentRoute();
+  }
+}
+
+/* =========================================================
+   SCREEN 5: SCRIPT STUDIO
+   ========================================================= */
+
+function parseScriptScenes(md) {
+  if (!md) return [];
+  const blocks = md.split(/\n(?=##+\s)/g);
+  const parsed = [];
+  for (const blk of blocks) {
+    const lines = blk.trim().split('\n');
+    const rawHeading = (lines[0] || '').trim();
+    if (!rawHeading.startsWith('#')) continue;
+    const heading = rawHeading.replace(/^#+\s*/, '').trim();
+    if (!heading || (rawHeading.startsWith('# ') && !/hook|scene|beat|turn|payoff/i.test(heading))) continue;
+
+    const body = lines.slice(1).join('\n');
+    const onScreen = body.match(/\[ON SCREEN:\s*([\s\S]*?)\]/i);
+    const visMatch = !onScreen && body.match(/(?:^|\n)\s*(?:Visual|Camera):\s*([^\n]+)/i);
+    const voiceMatch = body.match(/(?:^|\n)\s*(?:Voice|Dialogue|Spoken):\s*([\s\S]*?)(?=\n(?:Delivery|Tone|Pacing|Visual|\[ON SCREEN|##|$))/i);
+    const delivMatch = body.match(/(?:^|\n)\s*Delivery:\s*([^\n]+)/i);
+
+    let voiceText = voiceMatch ? voiceMatch[1].replace(/\s+/g, ' ').trim().replace(/^["“]|["”]$/g, '') : '';
+    if (!voiceText) {
+      voiceText = lines.slice(1)
+        .filter((l) => l.trim() && !/^\s*(\[ON SCREEN:|Visual:|Delivery:|Tone:|Pacing:|Topic:|Angle:|Target Duration:)/i.test(l))
+        .join(' ')
+        .trim();
+    }
+
+    const visualText = (onScreen ? onScreen[1] : (visMatch ? visMatch[1] : '')).replace(/\s+/g, ' ').trim();
+    const deliveryText = delivMatch ? delivMatch[1].trim().replace(/^\[|\]$/g, '').trim() : '';
+    const words = voiceText ? voiceText.split(/\s+/).filter(Boolean).length : 0;
+    const estSec = words ? Math.max(3.5, Number((words / 2.4).toFixed(1))) : 0;
+
+    parsed.push({
+      label: heading,
+      narration: voiceText,
+      visual: visualText,
+      delivery: deliveryText,
+      words,
+      estSec
+    });
+  }
+  return parsed;
+}
+
+function serializeScenesToMarkdown(epMeta, existingMd, scenes) {
+  const headerLines = [];
+  const rawLines = (existingMd || '').split('\n');
+  for (const line of rawLines) {
+    if (/^##+\s/.test(line.trim())) break;
+    if (line.trim()) headerLines.push(line);
+  }
+  if (!headerLines.length) {
+    const title = epMeta?.title || 'Episode Script';
+    headerLines.push(`# ${title} (${epMeta?.episode_id || ''})`);
+    if (epMeta?.target_duration) headerLines.push(`Target Duration: ${epMeta.target_duration}`);
+  }
+  const sceneBlocks = scenes.map((sc) => {
+    const label = (sc.label || 'Scene').trim();
+    const vis = (sc.visual || '').trim();
+    const voice = (sc.narration || '').trim();
+    const deliv = (sc.delivery || '').trim();
+    const out = [`## ${label}`];
+    if (vis) out.push(`[ON SCREEN: ${vis}]`);
+    out.push(`Voice: ${voice}`);
+    if (deliv) out.push(`Delivery: [${deliv}]`);
+    return out.join('\n');
+  });
+  return `${headerLines.join('\n')}\n\n${sceneBlocks.join('\n\n')}\n`;
+}
+
+function extractFirstHookLine(md) {
+  if (!md) return '';
+  const hookBlock = md.match(/##+\s*Hook[^\n]*\n([\s\S]*?)(?=\n##+\s|$)/i);
+  if (hookBlock && hookBlock[1]) {
+    const blk = hookBlock[1];
+    const voiceMatch = blk.match(/(?:^|\n)\s*(?:Voice|Dialogue|Spoken):\s*([^\n]+)/i);
+    if (voiceMatch && voiceMatch[1]) {
+      return voiceMatch[1].replace(/\*\*/g, '').replace(/^["“]|["”]$/g, '').trim();
+    }
+    const cleanLine = blk.split('\n')
+      .map((l) => l.trim())
+      .find((l) => l && !/^\[ON SCREEN:/i.test(l) && !/^(Visual|Delivery|Tone|Pacing):/i.test(l));
+    if (cleanLine) return cleanLine.replace(/\*\*/g, '').trim();
+  }
+  const lines = md.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith('---') && !/^\[ON SCREEN:/i.test(l));
+  return (lines[0] || '').replace(/^(Voice|Dialogue|Spoken):\s*/i, '').trim();
+}
+
+let scriptSearchTimer = null;
+function debouncedScriptSearch(val) {
+  state.scriptSearch = val;
+  clearTimeout(scriptSearchTimer);
+  scriptSearchTimer = setTimeout(async () => {
+    await renderScriptViewer(document.getElementById('screen-content'));
+    const inp = document.getElementById('script-search-input');
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  }, 180);
+}
+
+function syncSaveDot(epId, content) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const dirty = content !== (active?.content ?? '');
+  const saveBtn = document.getElementById('btn-save-script');
+  if (!saveBtn) return;
+  saveBtn.classList.toggle('has-dot', dirty);
+  const existing = saveBtn.querySelector('.dot');
+  if (dirty && !existing) {
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.title = 'Unsaved changes';
+    saveBtn.appendChild(dot);
+  } else if (!dirty && existing) {
+    existing.remove();
+  }
+}
+
+function onScriptEditorInput(epId, val) {
+  state.dirtyScripts[epId] = val;
+  syncSaveDot(epId, val);
+}
+
+function onStructuredSceneEdit(epId, idx, field, val) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const currentMd = state.dirtyScripts[epId] ?? active?.content ?? '';
+  const scenes = parseScriptScenes(currentMd);
+  if (!scenes[idx]) return;
+  scenes[idx][field] = val;
+  const newMd = serializeScenesToMarkdown(active, currentMd, scenes);
+  state.dirtyScripts[epId] = newMd;
+  syncSaveDot(epId, newMd);
+
+  // Update timing pill live for that scene card without full re-render
+  if (field === 'narration') {
+    const pill = document.getElementById(`sc-timing-${idx}`);
+    if (pill) {
+      const words = val.trim() ? val.trim().split(/\s+/).filter(Boolean).length : 0;
+      const estSec = words ? Math.max(3.5, Number((words / 2.4).toFixed(1))) : 0;
+      pill.textContent = estSec ? `~${estSec}s · ${words}w` : '0w';
+      pill.style.borderColor = estSec > 6.5 ? 'var(--sun)' : '';
+    }
+  }
+}
+
+function addStructuredScene(epId) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const currentMd = state.dirtyScripts[epId] ?? active?.content ?? '';
+  const scenes = parseScriptScenes(currentMd);
+  const nextNum = scenes.length;
+  scenes.push({
+    label: nextNum === 0 ? 'Hook' : `Scene ${nextNum}`,
+    visual: 'Vertical 9:16 shot matching the scene beat.',
+    narration: 'Write spoken dialogue here.',
+    delivery: 'Calm, engaging tone'
+  });
+  state.dirtyScripts[epId] = serializeScenesToMarkdown(active, currentMd, scenes);
+  renderScriptViewer(document.getElementById('screen-content'));
+}
+
+function removeStructuredScene(epId, idx) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const currentMd = state.dirtyScripts[epId] ?? active?.content ?? '';
+  const scenes = parseScriptScenes(currentMd);
+  if (scenes.length <= 1) {
+    showToast('Keep at least one scene in the script');
+    return;
+  }
+  scenes.splice(idx, 1);
+  state.dirtyScripts[epId] = serializeScenesToMarkdown(active, currentMd, scenes);
+  renderScriptViewer(document.getElementById('screen-content'));
+}
+
+function renderAiRefinerPanel(epId, place = 'script') {
+  const chats = Array.isArray(state.aiChats[epId]) ? state.aiChats[epId] : [];
+  const pendingMd = state.aiPendingDrafts[epId] || null;
+  const sending = Boolean(state.aiSending[epId]);
+  const inputId = `ai-refiner-input-${place}-${epId}`;
+
+  return `
+    <section class="ai-refiner-box" aria-label="Ask Gemini AI to edit or add prompts">
+      <div class="ai-refiner-head">
+        <div>
+          <strong>Ask Gemini AI (Fix, Expand, or Add Missing Scenes &amp; Prompts)</strong>
+          <div style="font-size:0.76rem; color:var(--ink-muted);">
+            Gemini sees your full script, duration &amp; prompts. Ask questions or tell it what to change (e.g. &ldquo;Add 3 more scenes for a 2 min video&rdquo; or &ldquo;Make Scene 2 image darker&rdquo;).
+          </div>
+        </div>
+        ${chats.length ? `<button type="button" class="link-btn" style="font-size:0.75rem;" data-eid="${escapeAttr(epId)}" onclick="state.aiChats[this.dataset.eid]=[]; delete state.aiPendingDrafts[this.dataset.eid]; renderCurrentRoute();">Clear Chat</button>` : ''}
+      </div>
+
+      ${chats.length ? `
+        <div class="ai-chat-thread">
+          ${chats.map((turn) => `
+            <div class="ai-chat-bubble ${turn.role === 'user' ? 'user' : 'assistant'}">${escapeHtml(turn.text)}</div>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${pendingMd ? `
+        <div class="ai-apply-bar">
+          <span><strong>Updated script ready from Gemini!</strong> Save it to your script and refresh your media prompts.</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-small" data-eid="${escapeAttr(epId)}" onclick="applyAiRefinerDraft(this.dataset.eid, false)">Apply to Script</button>
+            <button type="button" class="btn btn-primary btn-small" data-eid="${escapeAttr(epId)}" onclick="applyAiRefinerDraft(this.dataset.eid, true)">Apply &amp; Update Prompts</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="ai-refiner-bar">
+        <textarea id="${escapeAttr(inputId)}" rows="2" placeholder="Ask Gemini anything or tell it what is missing (e.g. Change Scene 2 voice, make it 2 min with 12 scenes)..." onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); sendAiRefinerMessage('${escapeAttr(epId)}', '${escapeAttr(place)}');}"></textarea>
+        <button type="button" class="btn btn-primary btn-small" ${sending ? 'disabled' : ''} data-eid="${escapeAttr(epId)}" data-place="${escapeAttr(place)}" onclick="sendAiRefinerMessage(this.dataset.eid, this.dataset.place)">
+          ${sending ? 'Asking Gemini...' : 'Send to Gemini'}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+async function sendAiRefinerMessage(epId, place = 'script') {
+  const inp = document.getElementById(`ai-refiner-input-${place}-${epId}`);
+  const msg = (inp?.value || '').trim();
+  if (!msg) {
+    showToast('Type what you want to ask or change first.');
+    return;
+  }
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const ep = state.episodes.find((e) => e.id === epId);
+  const currentMd = state.dirtyScripts[epId] ?? active?.content ?? '';
+  const dur = ep?.target_duration || active?.target_duration || '45s';
+
+  if (!Array.isArray(state.aiChats[epId])) state.aiChats[epId] = [];
+  const prevHistory = state.aiChats[epId].slice(-6);
+  state.aiChats[epId].push({ role: 'user', text: msg });
+  state.aiSending[epId] = true;
+  if (inp) inp.value = '';
+  await renderCurrentRoute();
+
+  try {
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/ai-refine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: msg,
+        current_markdown: currentMd,
+        target_duration: dur,
+        history: prevHistory
+      })
+    });
+    const replyText = res.reply || 'Done.';
+    state.aiChats[epId].push({ role: 'assistant', text: replyText });
+    if (res.updated_script_markdown) {
+      state.aiPendingDrafts[epId] = res.updated_script_markdown;
+      showToast('Gemini updated the script — click Apply & Update Prompts!');
+    } else if (res.status === 'prompt_only' && res.gemini_prompt) {
+      await copyText(res.gemini_prompt, 'Gemini Context Prompt');
+    }
+  } catch (err) {
+    state.aiChats[epId].push({ role: 'assistant', text: `Error: ${err.message}` });
+    showToast(err.message);
+  } finally {
+    state.aiSending[epId] = false;
+    await renderCurrentRoute();
+  }
+}
+
+async function applyAiRefinerDraft(epId, alsoExtract = true) {
+  const newMd = state.aiPendingDrafts[epId];
+  if (!newMd) return;
+  try {
+    await apiJson(`/api/scripts/${encodeURIComponent(epId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: newMd })
+    });
+    state.dirtyScripts[epId] = newMd;
+    delete state.dirtyScripts[epId];
+    const active = state.scripts.find((s) => s.episode_id === epId);
+    if (active) active.content = newMd;
+    delete state.aiPendingDrafts[epId];
+
+    if (alsoExtract) {
+      const extRes = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/extract-prompts`, { method: 'POST' });
+      showToast(`Applied changes & created ${extRes.prompts_count ?? 0} updated prompt(s)!`);
+    } else {
+      showToast(`Applied Gemini changes to ${epId} script!`);
+    }
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function aiRewriteActiveScript(epId) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const ep = state.episodes.find((e) => e.id === epId) || {};
+  const currentMd = state.dirtyScripts[epId] ?? active?.content ?? '';
+  const direction = prompt('Optional instruction for Gemini (or change Target Duration like 60s / 2 min / 3 min first):', '');
+  if (direction === null) return;
+  try {
+    showToast(`Writing script for ${epId}...`);
+    const res = await apiJson(`/api/scripts/${encodeURIComponent(epId)}/ai-generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        current_markdown: currentMd,
+        instruction: direction,
+        target_duration: ep.target_duration || active?.target_duration || '45s'
+      })
+    });
+    if (res.status === 'generated' && res.script_markdown) {
+      state.dirtyScripts[epId] = res.script_markdown;
+      if (res.hook_result) state.hookResults[epId] = res.hook_result;
+      showToast(res.message || 'AI draft ready — click Save!');
+      await renderScriptViewer(document.getElementById('screen-content'));
+    } else if (res.gemini_prompt) {
+      await copyText(res.gemini_prompt, 'Gemini Prompt');
+      showToast(res.message || 'Copied Gemini prompt');
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function copyGeminiScriptPrompt(epId) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const ep = state.episodes.find((e) => e.id === epId) || {};
+  const dur = ep.target_duration || active?.target_duration || '45s';
+  let voiceRules = '';
+  try {
+    const s = await apiJson('/api/settings');
+    voiceRules = (s.voice_markdown || '').slice(0, 900);
+  } catch {}
+  const prompt = [
+    `Write a multi-scene YouTube script matching Target Duration "${dur}" (scale scenes cleanly: 4–5 scenes for 45s Short, 6–8 for 60s, 12–18 scenes for 2–3 min full video) and include 15–20 high-reach YouTube SEO Tags following these channel rules:`,
+    voiceRules ? `\nCHANNEL VOICE:\n${voiceRules}\n` : '',
+    `EPISODE: ${active?.title || ep.title || epId}`,
+    `TOPIC: ${ep.topic || active?.title || ''}`,
+    `ANGLE: ${ep.angle || ''}`,
+    `TARGET DURATION: ${dur}`,
+    `\nSTRICT FORMAT REQUIRED (include Tags: line + every scene needs [ON SCREEN: ...], Voice:, Delivery:):`,
+    `# ${active?.title || ep.title || epId}\nTags: <15-20 comma-separated high-reach YouTube SEO tags>\n`,
+    `## Hook\n[ON SCREEN: visual description]\nVoice: Spoken opening hook line\nDelivery: [tone & pause cue]`,
+    `\n## Scene 1 — Setup\n[ON SCREEN: ...]\nVoice: ...\nDelivery: [...]`,
+    `\n## Scene 2 ... (add as many scenes as needed to match ${dur})`,
+    `\n## Scene N — Ending & Payoff\n...`
+  ].join('\n');
+  await copyText(prompt, 'Gemini script prompt');
+}
+
+async function renderScriptViewer(container) {
+  const [scripts, episodes] = await Promise.all([
+    apiJson('/api/scripts'),
+    state.episodes.length ? Promise.resolve(state.episodes) : apiJson('/api/episodes?filter=all').catch(() => [])
+  ]);
+  state.scripts = Array.isArray(scripts) ? scripts : [];
+  if (Array.isArray(episodes) && episodes.length) state.episodes = episodes;
+
+  if (!state.activeScriptId && state.scripts.length) {
+    state.activeScriptId = state.scripts[0].episode_id;
+  }
+
+  const sq = (state.scriptSearch || '').trim().toLowerCase();
+  const filteredScripts = sq
+    ? state.scripts.filter((s) => `${s.episode_id} ${s.title}`.toLowerCase().includes(sq))
+    : state.scripts;
+
+  const active = state.scripts.find((s) => s.episode_id === state.activeScriptId) || filteredScripts[0] || null;
+  if (active) state.activeScriptId = active.episode_id;
+
+  const draftContent = active ? (state.dirtyScripts[active.episode_id] ?? active.content ?? '') : '';
+  const isDirty = active ? (draftContent !== (active.content ?? '')) : false;
+  const hookRes = active ? state.hookResults[active.episode_id] : null;
+  const scoreVal = active ? (hookRes?.score ?? Number(active.score || 78)) : 0;
+  const band = bandInfo(scoreVal);
+  const scenes = parseScriptScenes(draftContent);
+  const totalEstSec = Number(scenes.reduce((acc, sc) => acc + (sc.estSec || 0), 0).toFixed(1));
+  const totalWords = scenes.reduce((acc, sc) => acc + (sc.words || 0), 0);
+  const detectedHook = extractFirstHookLine(draftContent);
+  const lintState = active ? (state.titleLintInputs[active.episode_id] || { title: active.title || '', thumb: '' }) : { title: '', thumb: '' };
+  const lintRes = active ? state.titleLintResults[active.episode_id] : null;
+  const activeEpMeta = active ? state.episodes.find((e) => e.id === active.episode_id) : null;
+  const hasExtractedPrompts = Number(activeEpMeta?.total_prompts || 0) > 0;
+
+  container.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>Scripts &amp; Gemini AI</h1>
+        <p class="sub">Write or edit scenes, ask Gemini AI to add or fix details, and create Image / Video / Voice prompts.</p>
+      </div>
+      <div class="head-acts">
+        <button type="button" class="btn btn-primary" onclick="openCreateEpisodeModal()">+ New Video / Short</button>
+      </div>
+    </div>
+
+    ${state.scripts.length ? `
+      <div class="split">
+        <div class="script-list-wrap">
+          <div class="script-search">
+            <input type="search" id="script-search-input" placeholder="Search ${state.scripts.length} script(s)..." value="${escapeAttr(state.scriptSearch)}" oninput="debouncedScriptSearch(this.value)" />
+          </div>
+          <ul class="script-list">
+            ${filteredScripts.map((s) => `
+              <li>
+                <button type="button" aria-current="${active && active.episode_id === s.episode_id}" data-eid="${escapeAttr(s.episode_id)}" onclick="selectScript(this.dataset.eid)">
+                  <span class="t">
+                    <span>${escapeHtml(s.title)}</span>
+                    <span class="mono" style="font-size:0.74rem; color:var(--ink-muted);">${escapeHtml(s.score ?? '')}</span>
+                  </span>
+                  <span class="s">${escapeHtml(s.episode_id)} · ${escapeHtml(s.target_duration || '45s')} · ${escapeHtml(s.status || 'Draft')}</span>
+                </button>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+
+        ${active ? `
+          <div class="script-doc">
+            <div class="script-doc-head">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="mono" style="font-size:0.82rem; color:var(--ink-muted); font-weight:700;">${escapeHtml(active.episode_id)}</span>
+                  <h2 style="font-size:1.3rem;">${escapeHtml(active.title)}</h2>
+                </div>
+                <div style="font-size:0.82rem; color:var(--ink-muted); margin-top:4px;">
+                  ${scenes.length} scene(s) · Est. spoken runtime <strong>~${totalEstSec}s</strong> (${totalWords} words) vs ${escapeHtml(active.target_duration || '45s')} target
+                </div>
+              </div>
+
+              <div class="ss-toolbar-row">
+                <div class="seg" role="group" aria-label="Editor view mode">
+                  <button type="button" aria-pressed="${!state.scriptEditMode}" onclick="state.scriptEditMode=false; saveUiState(); renderScriptViewer(document.getElementById('screen-content'))">Scenes</button>
+                  <button type="button" aria-pressed="${state.scriptEditMode}" onclick="state.scriptEditMode=true; saveUiState(); renderScriptViewer(document.getElementById('screen-content'))">Markdown</button>
+                </div>
+                <button type="button" class="btn btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="aiRewriteActiveScript(this.dataset.eid)" title="Write or rewrite scenes using Gemini AI">AI Rewrite</button>
+                <button type="button" class="btn btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="copyGeminiScriptPrompt(this.dataset.eid)" title="Copy voice rules + episode details for Gemini">Copy Prompt</button>
+                <button type="button" id="btn-save-script" class="btn btn-small ${isDirty ? 'has-dot' : ''}" data-eid="${escapeAttr(active.episode_id)}" onclick="saveActiveScript(this.dataset.eid)">
+                  Save
+                  ${isDirty ? '<span class="dot" title="Unsaved changes"></span>' : ''}
+                </button>
+                <button type="button" class="btn btn-primary btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="extractPromptsForEpisode(this.dataset.eid)">Create Prompts</button>
+                ${hasExtractedPrompts ? `<button type="button" class="link-btn" data-eid="${escapeAttr(active.episode_id)}" onclick="focusEpisodeInQueue(this.dataset.eid)">Prompts →</button>` : ''}
+              </div>
+            </div>
+
+            <!-- Hook Quality Strip -->
+            <div class="ss-hook-strip">
+              <div class="ss-hook-score">
+                <div class="num">${scoreVal}<small style="font-size:0.8rem; font-weight:500; color:var(--ink-muted);">/100</small></div>
+                <div class="tag">${escapeHtml(hookRes?.band || band.label)}</div>
+              </div>
+              <div>
+                <div class="meter ${band.cls}" aria-label="Hook score ${scoreVal} out of 100">
+                  <span class="grow" style="width:${Math.min(100, Math.max(0, scoreVal))}%"></span>
+                  <span class="tick" style="left:55%" title="Workable 55"></span>
+                  <span class="tick" style="left:72%" title="Strong 72"></span>
+                </div>
+                <div class="ss-hook-quote">"${escapeHtml(detectedHook || 'Add a Voice: line inside ## Hook to score')}"</div>
+                ${hookRes?.weakest_tip ? `<div class="ss-hook-tip"><strong>Tip:</strong> ${escapeHtml(hookRes.weakest_tip)}</div>` : `<div class="ss-hook-tip">${escapeHtml(band.note)}</div>`}
+                ${hookRes?.metrics ? `
+                  <div style="margin-top:6px;">
+                    <button type="button" class="link-btn" style="font-size:0.76rem;" onclick="state.hookBreakdownOpen=!state.hookBreakdownOpen; renderScriptViewer(document.getElementById('screen-content'))">
+                      ${state.hookBreakdownOpen ? 'Hide score breakdown' : 'Show score breakdown'}
+                    </button>
+                    ${state.hookBreakdownOpen ? `
+                      <div class="hook-metrics">
+                        ${Object.entries(hookRes.metrics).map(([k, v]) => `<span class="spec-chip">${escapeHtml(k)}: ${v}</span>`).join('')}
+                        ${hookRes.formula ? `<span class="spec-chip" style="border-color:var(--teal);">${escapeHtml(hookRes.formula)}</span>` : ''}
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : ''}
+              </div>
+              <div>
+                <button type="button" class="btn btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="scoreActiveHook(this.dataset.eid)">Check Hook</button>
+              </div>
+            </div>
+
+            ${renderAiRefinerPanel(active.episode_id, 'script')}
+
+            ${state.scriptEditMode ? `
+              <div class="field">
+                <label for="script-md-editor">script.md Markdown Source</label>
+                <textarea id="script-md-editor" rows="16" style="font-family:var(--font-mono); font-size:0.84rem;" data-eid="${escapeAttr(active.episode_id)}" oninput="onScriptEditorInput(this.dataset.eid, this.value)">${escapeHtml(draftContent)}</textarea>
+                <span class="hint">Format scenes using headings (<code>## Hook</code>, <code>## Scene 1</code>), <code>[ON SCREEN: ...]</code>, <code>Voice: ...</code>, and <code>Delivery: ...</code>.</span>
+              </div>
+            ` : `
+              <div class="ss-scenes">
+                ${scenes.length ? scenes.map((sc, idx) => `
+                  <div class="ss-scene-card ${idx === 0 || /^hook/i.test(sc.label) ? 'is-hook' : ''}">
+                    <div class="ss-scene-head">
+                      <input type="text" class="ss-title-in" aria-label="Scene ${idx + 1} title" value="${escapeAttr(sc.label)}" data-eid="${escapeAttr(active.episode_id)}" data-idx="${idx}" oninput="onStructuredSceneEdit(this.dataset.eid, Number(this.dataset.idx), 'label', this.value)" />
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <span id="sc-timing-${idx}" class="spec-chip" style="${sc.estSec > 6.5 ? 'border-color:var(--sun);' : ''}">${sc.estSec ? `~${sc.estSec}s · ${sc.words}w` : '0w'}</span>
+                        ${scenes.length > 1 ? `<button type="button" class="link-btn" style="font-size:0.76rem; color:var(--ink-muted);" data-eid="${escapeAttr(active.episode_id)}" data-idx="${idx}" onclick="removeStructuredScene(this.dataset.eid, Number(this.dataset.idx))">Remove</button>` : ''}
+                      </div>
+                    </div>
+                    <div class="ss-scene-fields">
+                      <div class="ss-field-row">
+                        <span class="ss-field-lbl">Spoken</span>
+                        <textarea rows="2" placeholder="Spoken voice line..." data-eid="${escapeAttr(active.episode_id)}" data-idx="${idx}" oninput="onStructuredSceneEdit(this.dataset.eid, Number(this.dataset.idx), 'narration', this.value)">${escapeHtml(sc.narration)}</textarea>
+                      </div>
+                      <div class="ss-field-row">
+                        <span class="ss-field-lbl">On Screen</span>
+                        <textarea rows="2" placeholder="Visual / camera prompt description..." data-eid="${escapeAttr(active.episode_id)}" data-idx="${idx}" oninput="onStructuredSceneEdit(this.dataset.eid, Number(this.dataset.idx), 'visual', this.value)">${escapeHtml(sc.visual)}</textarea>
+                      </div>
+                      <div class="ss-field-row">
+                        <span class="ss-field-lbl">Delivery</span>
+                        <input type="text" placeholder="Tone, pacing, pause cues..." value="${escapeAttr(sc.delivery)}" data-eid="${escapeAttr(active.episode_id)}" data-idx="${idx}" oninput="onStructuredSceneEdit(this.dataset.eid, Number(this.dataset.idx), 'delivery', this.value)" />
+                      </div>
+                    </div>
+                  </div>
+                `).join('') : `
+                  <div style="padding:var(--s4); background:var(--paper-2); border:1px dashed var(--line-strong); border-radius:var(--radius); font-size:0.86rem;">
+                    No structured scenes detected yet. Click <strong>+ Add Scene</strong> below or switch to <strong>Markdown</strong> view.
+                  </div>
+                `}
+                <div>
+                  <button type="button" class="btn btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="addStructuredScene(this.dataset.eid)">+ Add Scene</button>
+                </div>
+              </div>
+            `}
+
+            <!-- Optional Collapsible Packaging Linter -->
+            <div class="ss-collapse">
+              <button type="button" class="ss-collapse-head" onclick="state.lintExpanded=!state.lintExpanded; renderScriptViewer(document.getElementById('screen-content'))">
+                <span>Title &amp; Thumbnail Check ${lintRes ? `(${lintRes.score}/100)` : '(Optional)'}</span>
+                <span style="font-size:0.78rem; color:var(--ink-muted);">${state.lintExpanded ? 'Hide' : 'Open'}</span>
+              </button>
+              ${state.lintExpanded ? `
+                <div class="ss-collapse-body">
+                  <div style="display:grid; grid-template-columns:1.4fr 1fr auto; gap:8px; align-items:center;">
+                    <input type="text" id="lint-title-input" placeholder="YouTube Short Title" value="${escapeAttr(lintState.title)}" oninput="updateLintInput('${escapeAttr(active.episode_id)}', 'title', this.value)" />
+                    <input type="text" id="lint-thumb-input" placeholder="Thumbnail text (max 3 words)" value="${escapeAttr(lintState.thumb)}" oninput="updateLintInput('${escapeAttr(active.episode_id)}', 'thumb', this.value)" />
+                    <button type="button" class="btn btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="runPackageLintForScript(this.dataset.eid)">Check</button>
+                  </div>
+                  ${lintRes ? `
+                    <div style="font-size:0.82rem; display:flex; flex-direction:column; gap:4px;">
+                      <div><strong>Score: ${escapeHtml(lintRes.score ?? '—')}/100</strong> (${escapeHtml(lintRes.chars ?? 0)} chars)</div>
+                      ${(lintRes.issues || []).map(([k, msg]) => `<div style="color:var(--coral);">✕ <strong>${escapeHtml(k)}:</strong> ${escapeHtml(msg)}</div>`).join('')}
+                      ${(lintRes.good || []).map((msg) => `<div style="color:var(--pine);">✓ ${escapeHtml(msg)}</div>`).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    ` : `
+      <div class="panel">
+        <div class="calm">
+          <div class="pegrow"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <p><strong>No episode scripts found.</strong> Create a new short to generate its folder and starter script.md.</p>
+          <div class="acts">
+            <button type="button" class="btn btn-primary" onclick="openCreateEpisodeModal()">+ New Short</button>
+          </div>
+        </div>
+      </div>
+    `}
+  `;
+}
+
+function selectScript(epId) {
+  state.activeScriptId = epId;
+  saveUiState();
+  renderScriptViewer(document.getElementById('screen-content'));
+}
+
+function openScriptByEpisode(epId) {
+  state.activeScriptId = epId;
+  saveUiState();
+  navigateTo('script-viewer');
+}
+
+function updateLintInput(epId, field, value) {
+  if (!state.titleLintInputs[epId]) {
+    const active = state.scripts.find((s) => s.episode_id === epId);
+    state.titleLintInputs[epId] = { title: active?.title || '', thumb: '' };
+  }
+  state.titleLintInputs[epId][field] = value;
+}
+
+async function runPackageLintForScript(epId) {
+  const title = document.getElementById('lint-title-input')?.value.trim() || '';
+  const thumb = document.getElementById('lint-thumb-input')?.value.trim() || '';
+  if (!title) {
+    showToast('Enter a title to check');
+    return;
+  }
+  try {
+    const res = await apiJson('/api/skills/package-lint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, thumbnail: thumb })
+    });
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    state.titleLintResults[epId] = res;
+    showToast(`Title packaging score: ${res.score}/100`);
+    renderScriptViewer(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function saveActiveScript(epId) {
+  const editor = document.getElementById('script-md-editor');
+  const content = editor ? editor.value : state.dirtyScripts[epId];
+  if (content === undefined) {
+    showToast('No unsaved markdown edits');
+    return;
+  }
+  try {
+    await apiJson(`/api/scripts/${encodeURIComponent(epId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content })
+    });
+    delete state.dirtyScripts[epId];
+    showToast(`Saved script.md for ${epId}`);
+    await renderScriptViewer(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function scoreActiveHook(epId) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const content = state.dirtyScripts[epId] ?? active?.content ?? '';
+  const hook = extractFirstHookLine(content) || active?.title || '';
+  if (!hook) {
+    showToast('Write a hook line first');
+    return;
+  }
+  try {
+    const res = await apiJson('/api/scripts/hookscore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hook, episode_id: epId })
+    });
+    state.hookResults[epId] = res;
+    showToast(`Hook scored: ${res.score}/100 (${res.band || ''})`);
+    await renderScriptViewer(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function extractPromptsForEpisode(epId) {
+  const active = state.scripts.find((s) => s.episode_id === epId);
+  const epMeta = state.episodes.find((e) => e.id === epId);
+  const fulfilledCount = Number(epMeta?.fulfilled_prompts ?? active?.fulfilled_prompts ?? 0);
+  if (fulfilledCount > 0) {
+    if (!confirm(`${epId} already has ${fulfilledCount} fulfilled media file(s). Re-extracting prompts from script.md will reset prompts for this episode to pending. Continue?`)) {
+      return;
+    }
+  }
+
+  try {
+    // Auto-save unsaved edits so extraction always uses latest script text
+    if (state.dirtyScripts[epId] !== undefined) {
+      await apiJson(`/api/scripts/${encodeURIComponent(epId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: state.dirtyScripts[epId] })
+      });
+      delete state.dirtyScripts[epId];
+    }
+
+    showToast(`Extracting visual & voice prompts for ${epId}...`);
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/extract-prompts`, { method: 'POST' });
+    const added = res.prompts_count ?? 0;
+    showToast(`Extracted ${added} prompt(s) for ${epId}`);
+    state.toggledEpisodeIds.add(epId);
+    state.expandedEpisodeIds.add(epId);
+    state.promptFilters.episodeId = epId;
+    state.promptFilters.status = 'pending';
+    await refreshNavBadges();
+    navigateTo('prompt-queue');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/* =========================================================
+   SCREEN 6: RELEASE CALENDAR (FUTURE-ONLY + TIME-AWARE)
+   ========================================================= */
+
+function getLocalTodayIso(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getLocalNowHHMM(d = new Date()) {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function getNextValidFutureTime(dateIso, preferredTime = '18:00') {
+  const now = new Date();
+  const todayIso = getLocalTodayIso(now);
+  const cleanPref = /^\d{2}:\d{2}$/.test(preferredTime) ? preferredTime : '18:00';
+  if (dateIso > todayIso) return cleanPref;
+  if (dateIso < todayIso) return '';
+  const nowHHMM = getLocalNowHHMM(now);
+  if (cleanPref > nowHHMM) return cleanPref;
+  // Round up to next 30-min boundary after current time
+  const next = new Date(now.getTime() + 15 * 60000);
+  const mins = next.getMinutes();
+  if (mins > 0 && mins <= 30) next.setMinutes(30, 0, 0);
+  else if (mins > 30) { next.setHours(next.getHours() + 1, 0, 0, 0); }
+  if (getLocalTodayIso(next) !== todayIso) {
+    const endDay = '23:59';
+    return endDay > nowHHMM ? endDay : '';
+  }
+  const cand = getLocalNowHHMM(next);
+  return cand > nowHHMM ? cand : '';
+}
+
+function isScheduleSlotInFuture(dateIso, timeStr) {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return false;
+  if (!timeStr || !/^\d{2}:\d{2}$/.test(timeStr)) return false;
+  const now = new Date();
+  const todayIso = getLocalTodayIso(now);
+  if (dateIso > todayIso) return true;
+  if (dateIso < todayIso) return false;
+  return timeStr > getLocalNowHHMM(now);
+}
+
+function extractScheduleDateIso(raw) {
+  const m = String(raw || '').match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return '';
+  return `${m[1]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`;
+}
+
+function extractScheduleTimeHHMM(raw) {
+  const m = String(raw || '').match(/\b(\d{1,2}):(\d{2})\b/);
+  if (!m) return '';
+  const hh = Number(m[1]), mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function parseEpisodeDateMatch(ep, year, month, day) {
+  const raw = String(ep.scheduled_date || '').trim();
+  if (!raw) return false;
+  const isoMatch = raw.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return Number(isoMatch[1]) === year && Number(isoMatch[2]) - 1 === month && Number(isoMatch[3]) === day;
+  }
+  const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const shortMonth = monthNames[month];
+  const mdy = raw.toLowerCase().match(new RegExp(`\\b${shortMonth}[a-z]*\\s+${day}\\b`));
+  if (mdy) return true;
+  return false;
+}
+
+async function renderCalendar(container) {
+  const cal = await apiJson('/api/calendar');
+  state.calendar = cal;
+  const eps = Array.isArray(cal.episodes) ? cal.episodes : [];
+  state.episodes = eps;
+
+  const now = new Date();
+  const todayIso = getLocalTodayIso(now);
+  const nowHHMM = getLocalNowHHMM(now);
+  const nowDateFmt = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+  if (!state.calViewDate) {
+    state.calViewDate = { year: now.getFullYear(), month: now.getMonth() };
+  }
+
+  const { year, month } = state.calViewDate;
+  const monthLabel = new Date(year, month, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const firstDow = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const prevDays = new Date(year, month, 0).getDate();
+
+  // Order planner list: unscheduled MP4-ready first, then unscheduled drafts, then already scheduled
+  const schedulable = eps
+    .filter((ep) => ep.status !== 'published')
+    .sort((a, b) => {
+      const aSched = a.scheduled_date ? 1 : 0;
+      const bSched = b.scheduled_date ? 1 : 0;
+      if (aSched !== bSched) return aSched - bSched;
+      const aReady = a.output_file ? 0 : 1;
+      const bReady = b.output_file ? 0 : 1;
+      return aReady - bReady;
+    });
+
+  if (!state.calSelectedEpId || !schedulable.some((e) => e.id === state.calSelectedEpId)) {
+    state.calSelectedEpId = schedulable[0]?.id || null;
+  }
+  const selectedEp = schedulable.find((e) => e.id === state.calSelectedEpId) || null;
+
+  const scheduledCount = eps.filter((e) => e.status !== 'published' && e.scheduled_date).length;
+  const unscheduledCount = eps.filter((e) => e.status !== 'published' && !e.scheduled_date).length;
+  const publishedCount = eps.filter((e) => e.status === 'published').length;
+
+  const targetTime = state.calTargetTime || getNextValidFutureTime(todayIso, '18:00') || '18:00';
+  state.calTargetTime = targetTime;
+
+  const cells = [];
+  for (let i = 0; i < 42; i++) {
+    const dOffset = i - firstDow + 1;
+    let cellYear = year, cellMonth = month, cellDay = dOffset, isOther = false;
+    if (dOffset <= 0) {
+      isOther = true;
+      cellMonth = month === 0 ? 11 : month - 1;
+      cellYear = month === 0 ? year - 1 : year;
+      cellDay = prevDays + dOffset;
+    } else if (dOffset > daysInMonth) {
+      isOther = true;
+      cellMonth = month === 11 ? 0 : month + 1;
+      cellYear = month === 11 ? year + 1 : year;
+      cellDay = dOffset - daysInMonth;
+    }
+
+    const dateIso = `${cellYear}-${String(cellMonth + 1).padStart(2, '0')}-${String(cellDay).padStart(2, '0')}`;
+    const dow = new Date(cellYear, cellMonth, cellDay).getDay();
+    const isToday = !isOther && dateIso === todayIso;
+    const isPast = dateIso < todayIso;
+    const isTodayClosed = isToday && nowHHMM >= '23:58';
+    const isLocked = isOther || isPast || isTodayClosed;
+    const isCadence = !isLocked && (dow === 1 || dow === 3 || dow === 5);
+
+    const dayEps = eps.filter((ep) => parseEpisodeDateMatch(ep, cellYear, cellMonth, cellDay));
+    const chipsHtml = dayEps.map((ep) => {
+      const chipTime = extractScheduleTimeHHMM(ep.scheduled_date);
+      const isPub = ep.status === 'published';
+      const isPendingRender = !isPub && !ep.output_file;
+      return `
+        <button type="button" class="chip ${isPub ? 'live' : ''} ${isPendingRender ? 'is-pending' : ''} ${state.calFreshIds.has(ep.id) ? 'settle' : ''}"
+          title="${escapeAttr(`${ep.id}: ${ep.title}${ep.scheduled_date ? ` (${ep.scheduled_date})` : ''}`)}"
+          data-eid="${escapeAttr(ep.id)}"
+          onclick="event.stopPropagation(); openAssignDateModal(this.dataset.eid)">
+          ${chipTime ? `<span class="chip-time">${escapeHtml(chipTime)}</span>` : ''}
+          <span class="chip-title">${escapeHtml(ep.id)} · ${escapeHtml(ep.title)}</span>
+        </button>
+      `;
+    }).join('');
+
+    let dayTagHtml = '';
+    if (isToday) dayTagHtml = '<span class="day-tag today">Today</span>';
+    else if (isCadence && !dayEps.length) dayTagHtml = '<span class="day-tag cad">M/W/F</span>';
+
+    const titleAttr = isPast
+      ? 'Past date — cannot schedule in the past'
+      : (isTodayClosed ? 'Today has nearly ended — choose tomorrow or later' : (state.calSelectedEpId ? `Click or drop to schedule on ${dateIso}` : dateIso));
+
+    cells.push(`
+      <div class="day ${isOther ? 'other' : ''} ${isPast ? 'past' : ''} ${isToday ? 'today' : ''} ${isCadence ? 'cadence' : ''}"
+        ${!isLocked && state.calSelectedEpId ? `role="button" tabindex="0" onclick="assignCalendarDay('${dateIso}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();assignCalendarDay('${dateIso}');}"` : ''}
+        ${!isLocked ? `ondragover="event.preventDefault(); this.classList.add('is-drop-over')" ondragleave="this.classList.remove('is-drop-over')" ondrop="handleCalendarDrop(event, '${dateIso}')"` : ''}
+        title="${escapeAttr(titleAttr)}"
+        aria-disabled="${isLocked}">
+        <div class="day-head">
+          <span class="dn">${cellDay}</span>
+          ${dayTagHtml}
+        </div>
+        ${chipsHtml}
+      </div>
+    `);
+  }
+
+  const timePresets = ['09:00', '12:00', '15:00', '18:00', '21:00'];
+  const animCls = state.calMonthAnim ? 'is-anim' : '';
+  state.calMonthAnim = false;
+
+  container.innerHTML = `
+    <div class="cal-top-strip">
+      <div>
+        <h1>Release Calendar</h1>
+        <p class="sub">Schedule upcoming YouTube Shorts on future dates &amp; times. Past days and elapsed times are locked.</p>
+      </div>
+      <div class="cal-kpi-pills">
+        <span class="cal-stat-pill">Now: ${escapeHtml(nowDateFmt)} · <span class="mono">${escapeHtml(nowHHMM)}</span></span>
+        <span class="cal-stat-pill is-teal"><i class="dot"></i> ${scheduledCount} scheduled</span>
+        <span class="cal-stat-pill"><i class="dot sun"></i> ${unscheduledCount} unscheduled</span>
+        ${publishedCount ? `<span class="cal-stat-pill">${publishedCount} published</span>` : ''}
+      </div>
+    </div>
+
+    <div class="cal-wrap">
+      <div class="cal-board">
+        <div class="cal-nav">
+          <div class="cal-nav-left">
+            <button type="button" class="btn btn-small" onclick="shiftCalendarMonth(-1)">← Prev</button>
+            <h2>${escapeHtml(monthLabel)}</h2>
+            <button type="button" class="btn btn-small" onclick="shiftCalendarMonth(1)">Next →</button>
+            <button type="button" class="btn btn-small" onclick="goCalendarToday()">Today</button>
+          </div>
+          <div class="cal-legend">
+            <span><i style="background:var(--teal);"></i> Scheduled (MP4 Ready)</span>
+            <span><i style="background:var(--sun);"></i> Pending Render</span>
+            <span><i style="background:var(--pine);"></i> Published</span>
+          </div>
+        </div>
+
+        <div class="cal-grid ${animCls}">
+          ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+          ${cells.join('')}
+        </div>
+      </div>
+
+      <aside class="ready">
+        <div class="ready-head">
+          <h2>Schedule Queue (${schedulable.length})</h2>
+          <p class="p">Select or drag an episode onto today or any future date.</p>
+        </div>
+
+        <div class="cal-time-box">
+          <div class="cal-time-row">
+            <label for="cal-target-time">Target Release Time</label>
+            <input type="time" id="cal-target-time" value="${escapeAttr(targetTime)}" onchange="state.calTargetTime=this.value || '18:00'" />
+          </div>
+          <div class="cal-preset-row">
+            ${timePresets.map((t) => `
+              <button type="button" class="cal-preset-btn" aria-pressed="${targetTime === t}" onclick="setCalendarTargetTime('${t}')">${t}</button>
+            `).join('')}
+          </div>
+          <div style="font-size:0.74rem; color:var(--ink-muted);">
+            If picking <strong>Today</strong> (${escapeHtml(todayIso)}), time must be after <strong>${escapeHtml(nowHHMM)}</strong>.
+          </div>
+        </div>
+
+        <div class="cal-ep-list">
+          ${schedulable.length ? schedulable.map((ep) => {
+            const isSel = state.calSelectedEpId === ep.id;
+            const isMp4 = Boolean(ep.output_file);
+            return `
+              <button type="button" class="pick ${isMp4 ? 'is-ready' : ''}" aria-pressed="${isSel}"
+                draggable="true"
+                data-eid="${escapeAttr(ep.id)}"
+                ondragstart="state.calDragEpId=this.dataset.eid; state.calSelectedEpId=this.dataset.eid;"
+                ondragend="state.calDragEpId=null"
+                onclick="selectCalendarEpisode(this.dataset.eid)">
+                <div class="pick-top">
+                  <span>${escapeHtml(ep.id)} — ${escapeHtml(ep.title)}</span>
+                </div>
+                <div class="pick-meta">
+                  <span>${isMp4 ? 'MP4 Ready' : escapeHtml(ep.stage || 'In progress')}</span>
+                  <span>${ep.scheduled_date ? `Slot: ${escapeHtml(ep.scheduled_date)}` : 'Unscheduled'}</span>
+                </div>
+              </button>
+            `;
+          }).join('') : `<div class="empty">All episodes are published. Create a new Short to plan ahead.</div>`}
+        </div>
+
+        ${selectedEp ? `
+          <div class="foot">
+            <button type="button" class="btn btn-primary btn-small" style="flex:1;" data-eid="${escapeAttr(selectedEp.id)}" onclick="openAssignDateModal(this.dataset.eid)">Pick Date &amp; Time…</button>
+            ${selectedEp.scheduled_date ? `
+              <button type="button" class="btn btn-small" data-eid="${escapeAttr(selectedEp.id)}" onclick="unassignCalendarSlot(this.dataset.eid)">Clear Slot</button>
+            ` : ''}
+          </div>
+        ` : ''}
+      </aside>
+    </div>
+  `;
+
+  if (state.calFreshIds.size) {
+    setTimeout(() => { state.calFreshIds.clear(); }, 600);
+  }
+}
+
+function selectCalendarEpisode(epId) {
+  state.calSelectedEpId = epId;
+  renderCalendar(document.getElementById('screen-content'));
+}
+
+function setCalendarTargetTime(timeStr) {
+  state.calTargetTime = timeStr;
+  const inp = document.getElementById('cal-target-time');
+  if (inp) inp.value = timeStr;
+  document.querySelectorAll('.cal-time-box .cal-preset-btn').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.textContent.trim() === timeStr));
+  });
+}
+
+function shiftCalendarMonth(delta) {
+  if (!state.calViewDate) return;
+  let { year, month } = state.calViewDate;
+  month += delta;
+  if (month < 0) { month = 11; year--; }
+  if (month > 11) { month = 0; year++; }
+  state.calViewDate = { year, month };
+  state.calMonthAnim = true;
+  renderCalendar(document.getElementById('screen-content'));
+}
+
+function goCalendarToday() {
+  const now = new Date();
+  state.calViewDate = { year: now.getFullYear(), month: now.getMonth() };
+  state.calMonthAnim = true;
+  renderCalendar(document.getElementById('screen-content'));
+}
+
+function handleCalendarDrop(e, dateIso) {
+  e.preventDefault();
+  e.currentTarget.classList.remove('is-drop-over');
+  const epId = state.calDragEpId || state.calSelectedEpId;
+  state.calDragEpId = null;
+  if (epId) assignCalendarDay(dateIso, epId);
+}
+
+async function assignCalendarDay(dateIso, forcedEpId = null) {
+  const epId = forcedEpId || state.calSelectedEpId;
+  if (!epId) return;
+
+  const todayIso = getLocalTodayIso();
+  const nowHHMM = getLocalNowHHMM();
+  if (dateIso < todayIso) {
+    showToast('Past dates are locked — pick today or a future date.');
+    return;
+  }
+
+  const chosenTime = document.getElementById('cal-target-time')?.value || state.calTargetTime || '18:00';
+  if (dateIso === todayIso && !isScheduleSlotInFuture(dateIso, chosenTime)) {
+    openAssignDateModal(epId, dateIso);
+    showToast(`${chosenTime} already passed today — pick a time after ${nowHHMM}.`);
+    return;
+  }
+
+  try {
+    const slotLabel = `${dateIso} ${chosenTime}`;
+    await apiJson('/api/calendar/assign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ episode_id: epId, date_label: slotLabel, scheduled_time: chosenTime })
+    });
+    state.calFreshIds.add(epId);
+    showToast(`Scheduled ${epId} for ${slotLabel}`);
+    await refreshNavBadges();
+    await renderCalendar(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function unassignCalendarSlot(epId) {
+  try {
+    await apiJson('/api/calendar/unassign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ episode_id: epId })
+    });
+    showToast(`Cleared schedule slot for ${epId}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/* =========================================================
+   SCREEN 7: PUBLISH LOG
+   ========================================================= */
+
+let pubSearchTimer = null;
+function debouncedPubSearch(val) {
+  state.pubSearch = val;
+  clearTimeout(pubSearchTimer);
+  pubSearchTimer = setTimeout(async () => {
+    await renderPublishLog(document.getElementById('screen-content'));
+    const inp = document.getElementById('pub-search-input');
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  }, 180);
+}
+
+async function removePublishLogEntry(epId) {
+  if (!confirm(`Remove ${epId} from the Publish Log and move it back to active pipeline?`)) return;
+  try {
+    await apiJson(`/api/publish-log/${encodeURIComponent(epId)}`, { method: 'DELETE' });
+    showToast(`Removed ${epId} from Publish Log`);
+    await refreshNavBadges();
+    await renderPublishLog(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function refreshPublishLogLiveStats() {
+  try {
+    showToast('Fetching latest YouTube views & watch stats...');
+    await renderPublishLog(document.getElementById('screen-content'), true);
+    showToast('Updated live YouTube stats!');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function renderPublishLog(container, refreshLive = false) {
+  const [log, episodes] = await Promise.all([
+    apiJson(`/api/publish-log?refresh=${refreshLive ? 'true' : 'false'}`),
+    apiJson('/api/episodes?filter=all')
+  ]);
+  state.publishLog = Array.isArray(log) ? log : [];
+  state.episodes = Array.isArray(episodes) ? episodes : [];
+
+  if (!refreshLive && state.publishLog.length > 0 && (Date.now() - state.lastPublishLiveSyncAt) > 120000) {
+    state.lastPublishLiveSyncAt = Date.now();
+    apiJson('/api/publish-log?refresh=true', { silentLoader: true, forceNetwork: true })
+      .then((fresh) => {
+        if (!Array.isArray(fresh) || state.currentRoute !== 'publish-log') return;
+        const freshRaw = JSON.stringify(fresh);
+        if (freshRaw !== JSON.stringify(state.publishLog)) {
+          _apiGetCache.set('/api/publish-log?refresh=false', { rawText: freshRaw, data: fresh, ts: Date.now() });
+          state.publishLog = fresh;
+          renderPublishLog(document.getElementById('screen-content'), false);
+        }
+      })
+      .catch(() => {});
+  }
+
+  const q = (state.pubSearch || '').trim().toLowerCase();
+  const platFilter = state.pubPlatform || 'all';
+
+  const upcomingDrops = state.episodes
+    .filter((ep) => ep.status !== 'published' && (ep.scheduled_date || ep.output_file))
+    .sort((a, b) => {
+      const aHas = a.scheduled_date ? 0 : 1;
+      const bHas = b.scheduled_date ? 0 : 1;
+      if (aHas !== bHas) return aHas - bHas;
+      return String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || ''));
+    });
+
+  const filteredLog = state.publishLog.filter((row) => {
+    if (platFilter !== 'all' && (row.platform || 'YouTube Shorts') !== platFilter) return false;
+    if (q) {
+      const hay = `${row.episode_id || ''} ${row.title || ''} ${row.platform || ''} ${row.date || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const scheduledCnt = state.episodes.filter((ep) => ep.status !== 'published' && ep.scheduled_date).length;
+  const readyMp4Cnt = state.episodes.filter((ep) => ep.status !== 'published' && ep.output_file && !ep.scheduled_date).length;
+
+  container.innerHTML = `
+    <div class="cal-top-strip">
+      <div>
+        <h1>Published History</h1>
+        <p class="sub">Lightweight YouTube links &amp; live Views / Watch % (local video files are deleted automatically once published).</p>
+      </div>
+      <div class="head-acts" style="align-items:center;">
+        <button type="button" class="btn btn-small" onclick="refreshPublishLogLiveStats()">Refresh Live Stats</button>
+        <span class="cal-stat-pill is-teal"><i class="dot"></i> ${state.publishLog.length} published</span>
+        <span class="cal-stat-pill">${scheduledCnt} scheduled</span>
+      </div>
+    </div>
+
+    ${upcomingDrops.length ? `
+      <section class="pub-queue" aria-label="Upcoming & ready to publish">
+        <div class="pub-queue-head">
+          <strong>Ready &amp; Scheduled Queue (${upcomingDrops.length})</strong>
+          <button type="button" class="link-btn" onclick="navigateTo('calendar')">Open Calendar →</button>
+        </div>
+        <div>
+          ${upcomingDrops.slice(0, 6).map((ep) => `
+            <div class="pub-queue-row ${ep.scheduled_date ? '' : 'unsched'}">
+              <div>
+                <strong>${escapeHtml(ep.id)}</strong> — ${escapeHtml(ep.title || '')}
+                <div style="font-size:0.78rem; color:var(--ink-muted); margin-top:2px;">
+                  ${ep.scheduled_date ? `Scheduled: <span class="mono">${escapeHtml(ep.scheduled_date)}</span>` : 'MP4 ready · Not scheduled yet'}
+                  ${ep.output_file ? ' · MP4 rendered' : ' · Render pending'}
+                </div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-small" onclick="openAssignDateModal('${escapeAttr(ep.id)}')">${ep.scheduled_date ? 'Edit Slot' : 'Schedule'}</button>
+                <button type="button" class="btn btn-primary btn-small" onclick="openPublishEpisodeModal('${escapeAttr(ep.id)}')">Mark Published</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    ` : ''}
+
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Platform filter">
+        <button type="button" aria-pressed="${platFilter === 'all'}" onclick="state.pubPlatform='all'; renderPublishLog(document.getElementById('screen-content'))">All</button>
+        <button type="button" aria-pressed="${platFilter === 'YouTube Shorts'}" onclick="state.pubPlatform='YouTube Shorts'; renderPublishLog(document.getElementById('screen-content'))">YouTube Shorts</button>
+        <button type="button" aria-pressed="${platFilter === 'Instagram Reels'}" onclick="state.pubPlatform='Instagram Reels'; renderPublishLog(document.getElementById('screen-content'))">Instagram Reels</button>
+      </div>
+      <input type="search" id="pub-search-input" placeholder="Search published episodes..." value="${escapeAttr(state.pubSearch || '')}" oninput="debouncedPubSearch(this.value)" style="flex:1; min-width:180px;" />
+    </div>
+
+    ${filteredLog.length ? `
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Episode</th>
+              <th>Platform</th>
+              <th>Views</th>
+              <th>Watch %</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredLog.map((row) => `
+              <tr>
+                <td class="mono">${escapeHtml(row.date || row.published_at || '—')}</td>
+                <td><strong>${escapeHtml(row.episode_id || '')}</strong> · ${escapeHtml(row.title || '')}</td>
+                <td><span class="spec-chip">${escapeHtml(row.platform || 'YouTube Shorts')}</span></td>
+                <td>
+                  <strong>${escapeHtml(row.views ?? '—')}</strong>
+                  ${row.likes ? `<div style="font-size:0.72rem; color:var(--ink-muted);">${escapeHtml(row.likes)} likes</div>` : ''}
+                </td>
+                <td>
+                  <strong>${escapeHtml(row.avg_view_pct ?? '—')}</strong>
+                  ${row.watch_minutes ? `<div style="font-size:0.72rem; color:var(--ink-muted);">${escapeHtml(row.watch_minutes)} watched</div>` : ''}
+                </td>
+                <td>
+                  <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                    ${row.url ? `<a class="link-btn" href="${escapeAttr(row.url)}" target="_blank" rel="noopener">Watch ↗</a>` : ''}
+                    <button type="button" class="link-btn" onclick="openPublishEpisodeModal('${escapeAttr(row.episode_id)}')">Edit Stats</button>
+                    <button type="button" class="link-btn" style="color:var(--coral);" onclick="removePublishLogEntry('${escapeAttr(row.episode_id)}')">Remove</button>
+                  </div>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    ` : `
+      <div class="panel">
+        <div class="calm">
+          <div class="pegrow"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <p><strong>${state.publishLog.length ? 'No matching publish entries.' : 'No published shorts logged yet.'}</strong> ${state.publishLog.length ? 'Try clearing your search or platform filter.' : 'Once you upload a Short and mark it published, it appears here with views & watch tracking.'}</p>
+        </div>
+      </div>
+    `}
+  `;
+}
+
+/* =========================================================
+   SCREEN 8: SETTINGS (VOICE.MD + SMTP + SYSTEM HEALTH)
+   ========================================================= */
+
+async function renderSettings(container) {
+  const [settings, notif] = await Promise.all([
+    apiJson('/api/settings'),
+    apiJson('/api/notifications/status')
+  ]);
+
+  const prevServer = state.settings.voice_saved;
+  const freshVoice = settings.voice_markdown || '';
+  if (!prevServer || state.settings.voice_markdown === prevServer) {
+    state.settings.voice_markdown = freshVoice;
+  }
+  state.settings.voice_saved = freshVoice;
+  state.settings.system_status = settings.system_status || {};
+  state.notifStatus = notif || {};
+
+  const isDirty = state.settings.voice_markdown !== state.settings.voice_saved;
+  const sys = state.settings.system_status;
+  const linesCount = state.settings.voice_markdown ? state.settings.voice_markdown.split(/\r?\n/).length : 0;
+  const wordsCount = state.settings.voice_markdown.trim() ? state.settings.voice_markdown.trim().split(/\s+/).length : 0;
+
+  container.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>Settings</h1>
+        <p class="sub">Creator voice rules (<code>.agents/youtube/voice.md</code>), Gmail alerts, and local engine status.</p>
+      </div>
+      <div class="head-acts">
+        <button type="button" class="btn btn-small" onclick="refreshSettingsForce()">Refresh Check</button>
+      </div>
+    </div>
+
+    <div class="settings">
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <div>
+            <h2 style="font-size:1.08rem;">Channel Voice Profile</h2>
+            <span id="voice-meta-count" style="font-size:0.76rem; color:var(--ink-muted); font-family:var(--font-mono);">${linesCount} lines · ${wordsCount} words</span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button type="button" id="btn-revert-voice" class="btn btn-small ${isDirty ? '' : 'hidden'}" onclick="revertVoiceSettings()">Revert</button>
+            <button type="button" id="btn-save-voice" class="btn btn-primary btn-small ${isDirty ? 'has-dot' : ''}" onclick="saveVoiceSettings()">
+              Save Voice
+              ${isDirty ? '<span class="dot" title="Unsaved changes"></span>' : ''}
+            </button>
+          </div>
+        </div>
+        <p class="lead">Defines tone, pacing, banned openers, and storytelling identity used when authoring or adapting scripts.</p>
+        <div class="field">
+          <textarea id="voice-markdown-editor" rows="17" style="font-family:var(--font-mono); font-size:0.83rem; line-height:1.55;" oninput="onVoiceEditorInput(this.value)">${escapeHtml(state.settings.voice_markdown)}</textarea>
+        </div>
+      </section>
+
+      <div style="display:flex; flex-direction:column; gap:var(--s4);">
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.05rem;">Email Alerts (Gmail SMTP)</h2>
+            <span class="spec-chip">${escapeHtml(notif.smtp_server || 'smtp.gmail.com')}:${escapeHtml(notif.smtp_port || 587)}</span>
+          </div>
+          <div class="state-line ${notif.configured ? 'on' : ''}">
+            <span class="state-line-left">
+              <i></i>
+              <span>${notif.configured ? `Connected (${escapeHtml(notif.configured_email_masked || 'Gmail SMTP')})` : 'Not configured in .env'}</span>
+            </span>
+          </div>
+          <p class="lead">Sends automated notifications when prompts are extracted and (next phase) when viral trend spikes hit your watchlist.</p>
+          <div>
+            <button type="button" class="btn btn-small" id="btn-test-email" ${notif.configured ? '' : 'disabled'} onclick="sendTestNotificationEmail()">Send Test Email</button>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.05rem;">Local Runtime &amp; Skills</h2>
+            <span class="spec-chip">v${escapeHtml(sys.version || '1.2.0')}</span>
+          </div>
+          <div class="state-list">
+            <div class="state-line ${sys.ffmpeg_available ? 'on' : ''}">
+              <span class="state-line-left"><i></i><span>FFmpeg Video Engine</span></span>
+              <span class="spec-chip">${sys.ffmpeg_available ? 'Ready' : 'Missing'}</span>
+            </div>
+            <div class="state-line ${sys.yt_dlp_available ? 'on' : ''}">
+              <span class="state-line-left"><i></i><span>yt-dlp Trend Scanner</span></span>
+              <span class="spec-chip">${sys.yt_dlp_available ? 'Ready' : 'Optional'}</span>
+            </div>
+            <div class="state-line ${sys.youtube_api_configured ? 'on' : ''}">
+              <span class="state-line-left"><i></i><span>YouTube Data API v3</span></span>
+              <span class="spec-chip">${sys.youtube_api_configured ? 'Key Configured' : 'yt-dlp Fallback'}</span>
+            </div>
+            <div class="state-line ${sys.voice_profile_active ? 'on' : ''}">
+              <span class="state-line-left"><i></i><span>Voice Rules (voice.md)</span></span>
+              <span class="spec-chip">${sys.voice_profile_active ? 'Active' : 'Missing'}</span>
+            </div>
+            <div class="state-line ${sys.env_configured ? 'on' : ''}">
+              <span class="state-line-left"><i></i><span>Environment (.env)</span></span>
+              <span class="spec-chip">${sys.env_configured ? 'Loaded' : 'Missing'}</span>
+            </div>
+            <div class="state-line ${sys.gemini_api_configured ? 'on' : ''}">
+              <span class="state-line-left"><i></i><span>AI Script Engine</span></span>
+              <span class="spec-chip">${escapeHtml(sys.gemini_api || 'Manual / Local')}</span>
+            </div>
+          </div>
+          ${Array.isArray(sys.skills_loaded) && sys.skills_loaded.length ? `
+            <div>
+              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--ink-muted); margin-bottom:6px;">
+                Active YT Agent Skills (${sys.skills_loaded.length})
+              </div>
+              <div class="skill-tags">
+                ${sys.skills_loaded.map((s) => `<span class="spec-chip">${escapeHtml(s)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.05rem;">YouTube Auto-Upload (OAuth)</h2>
+            <span class="spec-chip">${sys.youtube_oauth_detail?.client_type ? escapeHtml(sys.youtube_oauth_detail.client_type) : 'OAuth 2.0'}</span>
+          </div>
+          <div class="state-line ${sys.youtube_oauth_detail?.connected ? 'on' : ''}">
+            <span class="state-line-left">
+              <i></i>
+              <span>${sys.youtube_oauth_detail?.connected
+                ? `Connected: ${escapeHtml(sys.youtube_oauth_detail.channel_title || 'YouTube Channel')}`
+                : (sys.youtube_oauth_detail?.client_secrets_exists ? 'client_secrets.json ready — click Connect' : 'Upload client_secrets.json first')}</span>
+            </span>
+          </div>
+          <p class="lead">Lets you upload final videos straight to YouTube and fetch live Views &amp; Watch % automatically. (If Watch % shows &mdash;, click Disconnect then Connect once to grant Analytics access.)</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <label class="btn btn-small" style="margin:0; cursor:pointer;">
+              ${sys.youtube_oauth_detail?.client_secrets_exists ? 'Replace client_secrets.json' : 'Upload client_secrets.json'}
+              <input type="file" accept=".json" class="hidden" onchange="if(this.files[0]) uploadClientSecretsFile(this.files[0])" />
+            </label>
+            ${sys.youtube_oauth_detail?.connected
+              ? `<button type="button" class="btn btn-small" onclick="disconnectYoutubeChannel()">Disconnect</button>`
+              : `<button type="button" class="btn btn-primary btn-small" ${sys.youtube_oauth_detail?.client_secrets_exists ? '' : 'disabled'} onclick="connectYoutubeChannel()">Connect YouTube Channel</button>`
+            }
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.05rem;">Start Fresh (Reset Project Data)</h2>
+            <span class="spec-chip">Next: ep_1</span>
+          </div>
+          <p class="lead">Deletes all episodes, media files, prompts, trends &amp; publish history so you start cleanly at <code>ep_1</code>. Keeps your login, YouTube channel link &amp; voice rules.</p>
+          <div>
+            <button type="button" class="btn btn-small" style="color:var(--coral); border-color:var(--coral);" onclick="resetStudioDataFresh()">Delete All Project Data &amp; Start at ep_1</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+}
+
+async function refreshSettingsForce() {
+  try {
+    const [settings, notif] = await Promise.all([
+      apiJson('/api/settings?refresh=true', { forceNetwork: true }),
+      apiJson('/api/notifications/status', { forceNetwork: true })
+    ]);
+    _apiGetCache.set('/api/settings', { rawText: JSON.stringify(settings), data: settings, ts: Date.now() });
+    await renderSettings(document.getElementById('screen-content'));
+    showToast('Refreshed system & YouTube status');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function resetStudioDataFresh() {
+  if (!confirm('Delete all episodes, uploaded media, prompts, trends & publish history to start fresh from ep_1? (Your login, YouTube connection & voice.md stay intact.)')) {
+    return;
+  }
+  try {
+    await apiJson('/api/studio/reset', { method: 'POST' });
+    state.episodes = [];
+    state.prompts = [];
+    state.scripts = [];
+    state.publishLog = [];
+    state.trends.items = [];
+    state.trends.seen_count = 0;
+    state.aiChats = {};
+    state.aiPendingDrafts = {};
+    state.activeScriptId = null;
+    state.overviewSelectedEpId = null;
+    state.lastZipReceipt = null;
+    state.lastAssemblyResult = {};
+    showToast('Reset complete — next episode will start strictly at ep_1!');
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function uploadClientSecretsFile(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  try {
+    showToast(`Saving ${file.name}...`);
+    const res = await apiJson('/api/youtube/client-secrets', { method: 'POST', body: formData });
+    showToast(`Saved ${res.path || 'client_secrets.json'} (${res.client_type}) — now click Connect YouTube Channel`);
+    await renderSettings(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function connectYoutubeChannel() {
+  try {
+    const res = await apiJson('/api/youtube/auth/start');
+    if (res.auth_url) {
+      window.open(res.auth_url, 'yt_oauth_popup', 'width=560,height=680');
+      showToast('Complete Google sign-in in the popup window...');
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function disconnectYoutubeChannel() {
+  try {
+    await apiJson('/api/youtube/disconnect', { method: 'POST' });
+    showToast('Disconnected YouTube channel');
+    await renderSettings(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+window.addEventListener('message', (ev) => {
+  if (ev.origin !== window.location.origin) return;
+  if (ev.data && ev.data.type === 'yt-oauth-done') {
+    showToast(`Connected YouTube: ${ev.data.channel || 'Channel'}!`);
+    if (state.currentRoute === 'settings') {
+      renderSettings(document.getElementById('screen-content'));
+    }
+  }
+});
+
+function onVoiceEditorInput(val) {
+  state.settings.voice_markdown = val;
+  updateVoiceDirtyDot();
+  const metaEl = document.getElementById('voice-meta-count');
+  if (metaEl) {
+    const linesCount = val ? val.split(/\r?\n/).length : 0;
+    const wordsCount = val.trim() ? val.trim().split(/\s+/).length : 0;
+    metaEl.textContent = `${linesCount} lines · ${wordsCount} words`;
+  }
+}
+
+function revertVoiceSettings() {
+  state.settings.voice_markdown = state.settings.voice_saved;
+  const ed = document.getElementById('voice-markdown-editor');
+  if (ed) ed.value = state.settings.voice_saved;
+  onVoiceEditorInput(state.settings.voice_saved);
+  showToast('Reverted unsaved changes to voice.md');
+}
+
+function updateVoiceDirtyDot() {
+  const btn = document.getElementById('btn-save-voice');
+  const revBtn = document.getElementById('btn-revert-voice');
+  if (!btn) return;
+  const dirty = state.settings.voice_markdown !== state.settings.voice_saved;
+  btn.classList.toggle('has-dot', dirty);
+  if (revBtn) revBtn.classList.toggle('hidden', !dirty);
+  const existing = btn.querySelector('.dot');
+  if (dirty && !existing) {
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    btn.appendChild(dot);
+  } else if (!dirty && existing) {
+    existing.remove();
+  }
+}
+
+async function saveVoiceSettings() {
+  try {
+    await apiJson('/api/settings/voice', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice_markdown: state.settings.voice_markdown })
+    });
+    state.settings.voice_saved = state.settings.voice_markdown;
+    updateVoiceDirtyDot();
+    showToast('Saved .agents/youtube/voice.md');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function sendTestNotificationEmail() {
+  const btn = document.getElementById('btn-test-email');
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+  try {
+    const res = await apiJson('/api/notifications/test-email', { method: 'POST' });
+    showToast(res.message || 'Test email sent!');
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send Test Email'; }
+  }
+}
+
+/* =========================================================
+   MODALS: UPLOAD, CREATE EPISODE, BULK ZIP, BATCH EXPORT, DATE
+   ========================================================= */
+
+function openUploadModalById(promptId) {
+  const p = state.prompts.find((x) => x.id === promptId);
+  if (!p) {
+    showToast('Prompt details not found; try refreshing the queue.');
+    return;
+  }
+  const rawExpected = String(p.expected_filename || p.id || '');
+  const cleanName = rawExpected.replace(/(?:\.(?:png|jpe?g|webp|mp4|mov|webm|mkv|wav|mp3|m4a|aac|ogg))+$/i, '');
+  const defaultFmtMap = { image: '.png', video: '.mp4', voice: '.wav' };
+  const expectedFmt = p.expected_format || defaultFmtMap[p.type] || '';
+  openUploadModal(
+    p.id,
+    p.episode_label || p.episode_id || '',
+    p.scene || '',
+    cleanName,
+    expectedFmt,
+    p.type || ''
+  );
+}
+
+function openUploadModal(promptId, epTitle, sceneLabel, expectedFilename, expectedFormat = '', mediaType = '') {
   document.getElementById('modal-prompt-id').value = promptId;
-  document.getElementById('modal-ep-title').innerText = `${epTitle} • ${scene}`;
-  modal.classList.remove('hidden');
+  document.getElementById('modal-ep-title').textContent = `${epTitle} · ${sceneLabel}`;
+  const expRow = document.getElementById('modal-expected-filename-row');
+  const expCode = document.getElementById('modal-expected-filename');
+  const expFmt = document.getElementById('modal-expected-format');
+  const expCopyBtn = document.getElementById('modal-expected-copy-btn');
+  if (expectedFilename && expRow && expCode) {
+    expCode.textContent = expectedFilename;
+    if (expFmt) {
+      expFmt.textContent = expectedFormat ? `${expectedFormat} format` : '';
+      expFmt.classList.toggle('hidden', !expectedFormat);
+    }
+    if (expCopyBtn) expCopyBtn.dataset.copy = expectedFilename;
+    expRow.classList.remove('hidden');
+  } else if (expRow) {
+    expRow.classList.add('hidden');
+  }
+  const fileInp = document.getElementById('modal-file-input');
+  if (fileInp) {
+    fileInp.value = '';
+    const acceptMap = { image: 'image/*', video: 'video/*', voice: 'audio/*' };
+    fileInp.accept = acceptMap[mediaType] || '';
+  }
+  document.getElementById('upload-modal').classList.remove('hidden');
 }
 
 function closeUploadModal() {
   document.getElementById('upload-modal').classList.add('hidden');
-  document.getElementById('upload-form').reset();
 }
 
 async function submitFulfillForm(e) {
   e.preventDefault();
   const promptId = document.getElementById('modal-prompt-id').value;
   const fileInput = document.getElementById('modal-file-input');
+  if (!fileInput.files.length) return;
 
-  if (!fileInput.files.length) {
-    showToast('Please select a media file to upload');
-    return;
-  }
+  const submitBtn = document.querySelector('#upload-form button[type="submit"]');
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Uploading...'; }
 
   const formData = new FormData();
   formData.append('file', fileInput.files[0]);
 
-  showToast('Uploading media to episode folder...');
   try {
-    const res = await fetch(`/api/prompts/${promptId}/fulfill`, {
+    await apiJson(`/api/prompts/${encodeURIComponent(promptId)}/fulfill`, {
       method: 'POST',
       body: formData
     });
-    const result = await res.json();
-    if (res.ok) {
-      showToast('Media fulfilled successfully and saved locally!');
-      closeUploadModal();
-      renderCurrentScreen();
-    } else {
-      showToast('Upload error: ' + (result.detail || 'Failed'));
-    }
+    state.justPeggedIds = new Set([promptId]);
+    closeUploadModal();
+    showToast(`Fulfilled ${promptId}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
   } catch (err) {
-    showToast('Upload failed: ' + err.message);
+    showToast(err.message);
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Upload & Fulfill'; }
   }
-}
-
-// =========================================================================
-// 3. EPISODE TRACKER SCREEN (Real stages on pipeline strip)
-// =========================================================================
-async function renderEpisodeTrackerScreen(container) {
-  const res = await fetch('/api/episodes?filter=' + state.episodeFilter);
-  const episodes = await res.json();
-  state.episodes = episodes;
-
-  const inPipeline = episodes.length;
-  const attentionReq = episodes.filter(e => e.attention_required).length;
-  const inAssembly = episodes.filter(e => e.status === 'in-assembly').length;
-  const readyCount = episodes.filter(e => e.progress === 100).length;
-
-  let cards = '';
-  if (episodes.length === 0) {
-    cards = `
-      <div class="bg-surface-container-lowest border border-dashed border-outline-variant rounded-lg p-space-xl flex flex-col items-center justify-center text-center gap-space-sm retro-card">
-        <span class="material-symbols-outlined text-[40px] text-primary">movie_filter</span>
-        <h3 class="font-headline-md text-headline-md text-on-surface">No Episodes in Pipeline</h3>
-        <p class="font-body-md text-body-md text-on-surface-variant max-w-md">Initialize a new episode using the "+ New Short" button or use the /yt-ideate generator to propose a concept.</p>
-        <button onclick="openCreateEpisodeModal()" class="mt-2 bg-secondary-container text-on-primary font-bold text-xs px-space-md py-1.5 rounded border border-on-surface retro-btn">
-          + Create First Short
-        </button>
-      </div>
-    `;
-  } else {
-    episodes.forEach(ep => {
-      // Pipeline stage steps
-      const stages = ['Idea & Hook', 'Voice Direction', 'Media Pack', 'Assembly', 'Scheduled'];
-      const currentStage = ep.stage || '';
-      
-      const stagePills = stages.map(st => {
-        const isCurrent = currentStage.toLowerCase().includes(st.toLowerCase().split(' ')[0]);
-        return `
-          <span class="text-[11px] px-2 py-0.5 rounded border border-outline-variant ${isCurrent ? 'bg-primary-container text-on-primary-container font-bold' : 'bg-surface-container-low text-on-surface-variant'}">
-            ${st}
-          </span>
-        `;
-      }).join('<span class="text-on-surface-variant font-bold text-[10px]">→</span>');
-
-      cards += `
-        <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-space-xs border-b border-outline-variant">
-            <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="font-headline-md text-headline-md text-on-surface">#${ep.episode_number}: ${ep.title}</span>
-              <span class="font-label-sm text-label-sm bg-surface-container px-2 py-0.5 rounded font-semibold text-primary border border-outline-variant whitespace-nowrap">${ep.stage}</span>
-            </div>
-            <div class="flex items-center gap-2 flex-shrink-0">
-              <span class="font-label-sm text-label-sm bg-surface-container-high text-on-surface px-2 py-0.5 rounded border border-outline-variant whitespace-nowrap">Target: ${ep.scheduled_date || 'Unscheduled'}</span>
-            </div>
-          </div>
-
-          <p class="font-body-md text-body-md text-on-surface-variant">${ep.angle}</p>
-
-          <!-- Pipeline Strip -->
-          <div class="flex flex-wrap items-center gap-1.5 p-space-xs bg-surface rounded border border-outline-variant">
-            <span class="font-label-sm text-label-sm text-on-surface-variant font-bold uppercase mr-1">Pipeline:</span>
-            ${stagePills}
-          </div>
-
-          <!-- Progress Bar -->
-          <div class="flex flex-col gap-1">
-            <div class="flex justify-between items-center text-label-sm font-label-sm">
-              <span class="text-on-surface font-medium">Media fulfillment progress</span>
-              <span class="text-on-surface font-bold">${ep.fulfilled_prompts} of ${ep.total_prompts} scenes complete (${ep.progress}%)</span>
-            </div>
-            <div class="w-full bg-surface-container-highest rounded h-2.5 overflow-hidden border border-outline-variant">
-              <div class="${ep.progress === 100 ? 'bg-primary-container' : 'bg-secondary-container'} h-full rounded" style="width: ${ep.progress}%"></div>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-3 pt-space-xs border-t border-outline-variant text-body-sm">
-            <div class="flex flex-wrap items-center gap-3 text-body-sm text-on-surface-variant">
-              <span class="flex items-center gap-1">
-                <span class="material-symbols-outlined text-[18px]">timer</span>
-                <span>Duration: ${ep.target_duration}</span>
-              </span>
-              <span>•</span>
-              <span class="flex items-center gap-1">
-                <span class="material-symbols-outlined text-[18px]">verified</span>
-                <span>Hook Score: ${ep.score}/100</span>
-              </span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button onclick="assembleEpisode('${ep.id}')" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-1 rounded border border-outline-variant hover:bg-surface-container retro-btn flex items-center gap-1 whitespace-nowrap">
-                <span class="material-symbols-outlined text-[16px]">movie_creation</span>
-                <span>Trigger Assembly</span>
-              </button>
-              <button onclick="viewEpisodeScript('${ep.id}')" class="bg-primary text-on-primary font-label-md text-label-md px-space-md py-1 rounded border border-on-surface retro-btn flex items-center gap-1 whitespace-nowrap">
-                <span class="material-symbols-outlined text-[16px]">edit_note</span>
-                <span>Open Script</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-space-md">
-        <div>
-          <h1 class="font-headline-lg text-headline-lg text-on-surface">Episode Tracker</h1>
-          <p class="font-body-md text-body-md text-on-surface-variant">Active YouTube Shorts production pipeline and multi-stage verification workbench</p>
-        </div>
-        <div class="flex items-center gap-space-sm">
-          <button onclick="syncPipelineFromUI()" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-space-xs rounded border border-outline-variant retro-btn flex items-center gap-1">
-            <span class="material-symbols-outlined text-[18px]">sync</span>
-            <span>Batch sync</span>
-          </button>
-          <button onclick="openCreateEpisodeModal()" class="bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-space-xs rounded border border-on-surface retro-btn flex items-center gap-1">
-            <span class="material-symbols-outlined text-[18px]">add_circle</span>
-            <span>Create new Short</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- 4 Metric Cards -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-space-md">
-        <div class="bg-surface-container-lowest p-space-md rounded border border-outline-variant flex items-center gap-space-md retro-card">
-          <div class="w-10 h-10 rounded bg-surface-container-high flex items-center justify-center text-primary">
-            <span class="material-symbols-outlined">movie</span>
-          </div>
-          <div class="flex flex-col">
-            <span class="font-label-sm text-label-sm text-on-surface-variant">In active pipeline</span>
-            <span class="font-metric-num text-metric-num text-on-surface">${inPipeline}</span>
-          </div>
-        </div>
-        <div class="bg-surface-container-lowest p-space-md rounded border border-outline-variant flex items-center gap-space-md retro-card">
-          <div class="w-10 h-10 rounded bg-error-container flex items-center justify-center text-secondary">
-            <span class="material-symbols-outlined">warning</span>
-          </div>
-          <div class="flex flex-col">
-            <span class="font-label-sm text-label-sm text-on-surface-variant">Requiring attention</span>
-            <span class="font-metric-num text-metric-num text-secondary">${attentionReq}</span>
-          </div>
-        </div>
-        <div class="bg-surface-container-lowest p-space-md rounded border border-outline-variant flex items-center gap-space-md retro-card">
-          <div class="w-10 h-10 rounded bg-tertiary-fixed flex items-center justify-center text-tertiary">
-            <span class="material-symbols-outlined">hourglass_empty</span>
-          </div>
-          <div class="flex flex-col">
-            <span class="font-label-sm text-label-sm text-on-surface-variant">In assembly</span>
-            <span class="font-metric-num text-metric-num text-tertiary">${inAssembly}</span>
-          </div>
-        </div>
-        <div class="bg-surface-container-lowest p-space-md rounded border border-outline-variant flex items-center gap-space-md retro-card">
-          <div class="w-10 h-10 rounded bg-primary-fixed flex items-center justify-center text-primary">
-            <span class="material-symbols-outlined">task_alt</span>
-          </div>
-          <div class="flex flex-col">
-            <span class="font-label-sm text-label-sm text-on-surface-variant">100% Ready</span>
-            <span class="font-metric-num text-metric-num text-primary">${readyCount}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex flex-col gap-space-md">
-        ${cards}
-      </div>
-    </div>
-  `;
-}
-
-async function assembleEpisode(episodeId) {
-  showToast(`Triggering local MoviePy assembly for ${episodeId}...`);
-  try {
-    const res = await fetch(`/api/episodes/${episodeId}/assemble`, { method: 'POST' });
-    const result = await res.json();
-    showToast(result.message || 'Assembly process initiated!');
-  } catch (err) {
-    showToast('Assembly error: ' + err.message);
-  }
-}
-
-async function syncPipelineFromUI() {
-  showToast('Synchronizing all pipeline states with local files...');
-  try {
-    await fetch('/api/episodes/sync', { method: 'POST' });
-    showToast('Pipeline states synchronized successfully!');
-    renderCurrentScreen();
-  } catch (err) {
-    showToast('Sync error: ' + err.message);
-  }
-}
-
-function viewEpisodeScript(episodeId) {
-  state.selectedEpisodeForScript = episodeId;
-  navigateTo('script-viewer');
 }
 
 function openCreateEpisodeModal() {
+  document.getElementById('create-episode-form')?.reset();
   document.getElementById('create-episode-modal').classList.remove('hidden');
+}
+
+async function autoFillNewEpisodeIdea() {
+  const seed = document.getElementById('new-ep-title')?.value.trim() || '';
+  try {
+    const res = await apiJson('/api/skills/ideate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: seed ? 'B' : 'A', seed })
+    });
+    if (res.working_title) document.getElementById('new-ep-title').value = res.working_title;
+    if (res.topic) document.getElementById('new-ep-topic').value = res.topic;
+    if (res.angle) document.getElementById('new-ep-angle').value = res.angle;
+    showToast(`Drafted concept (${res.mode || 'Idea'})`);
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 function closeCreateEpisodeModal() {
   document.getElementById('create-episode-modal').classList.add('hidden');
-  document.getElementById('create-episode-form').reset();
 }
 
 async function submitCreateEpisode(e) {
   e.preventDefault();
-  const title = document.getElementById('new-ep-title').value;
-  const topic = document.getElementById('new-ep-topic').value;
-  const angle = document.getElementById('new-ep-angle').value;
-  const targetDuration = document.getElementById('new-ep-duration').value || '45s';
+  const title = document.getElementById('new-ep-title').value.trim();
+  const topic = document.getElementById('new-ep-topic').value.trim();
+  const angle = document.getElementById('new-ep-angle').value.trim();
+  const target_duration = document.getElementById('new-ep-duration').value.trim() || '45s';
 
-  showToast('Creating new Short episode folder and initial manifests...');
   try {
-    const res = await fetch('/api/episodes', {
+    const ep = await apiJson('/api/episodes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, topic, angle, target_duration: targetDuration })
+      body: JSON.stringify({ title, topic, angle, target_duration })
     });
-    const newEp = await res.json();
-    showToast(`Created Episode #${newEp.episode_number}: ${newEp.title}`);
     closeCreateEpisodeModal();
-    renderCurrentScreen();
+    showToast(`Created ${ep.id} — ${ep.title}`);
+    state.activeScriptId = ep.id;
+    await refreshNavBadges();
+    navigateTo('script-viewer');
   } catch (err) {
-    showToast('Failed to create episode: ' + err.message);
+    showToast(err.message);
   }
 }
 
-// =========================================================================
-// 4. HISTORY & LIBRARY SCREEN (Displays Fulfilled Entries from prompts.json)
-// =========================================================================
-async function renderHistoryLibraryScreen(container) {
-  const url = `/api/library?episode=${state.libraryEpisodeFilter}&type=${state.libraryTypeFilter}&search=${encodeURIComponent(state.librarySearch)}`;
-  const res = await fetch(url);
-  const assets = await res.json();
-  state.libraryAssets = assets;
-
-  let cards = '';
-  if (assets.length === 0) {
-    cards = `
-      <div class="col-span-3 bg-surface-container-lowest border border-dashed border-outline-variant rounded-lg p-space-xl text-center text-on-surface-variant retro-card">
-        <span class="material-symbols-outlined text-[36px] text-primary mb-2 inline-block">inventory_2</span>
-        <h3 class="font-headline-sm text-headline-sm text-on-surface">No fulfilled assets found</h3>
-        <p class="text-body-sm text-on-surface-variant mt-1">When prompts are marked fulfilled in the Prompt Queue, their media assets automatically appear here in your permanent library.</p>
-      </div>
-    `;
-  } else {
-    assets.forEach(a => {
-      cards += `
-        <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-md flex flex-col gap-space-sm retro-card">
-          <div class="flex items-center justify-between pb-space-xs border-b border-outline-variant">
-            <span class="font-label-sm text-label-sm font-bold text-primary">Episode #${a.episode}</span>
-            <span class="font-label-sm text-label-sm bg-surface-container px-space-xs py-0.5 rounded text-on-surface-variant border border-outline-variant font-medium">${a.model}</span>
-          </div>
-          <span class="font-headline-sm text-headline-sm text-on-surface">${a.title}</span>
-          <p class="font-body-sm text-body-sm text-on-surface-variant line-clamp-2">${a.promptOrDetail}</p>
-          
-          ${a.imageUrl ? `
-            <div class="w-full h-36 rounded overflow-hidden border border-outline-variant bg-surface">
-              <img src="${a.imageUrl}" alt="${a.title}" class="w-full h-full object-cover" />
-            </div>
-          ` : ''}
-
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-space-xs border-t border-outline-variant text-label-sm">
-            <span class="text-on-surface-variant font-medium whitespace-nowrap">${a.tableFormat}</span>
-            <button onclick="copyRawText('${(a.promptOrDetail || '').replace(/'/g, "\\'")}')" class="font-label-md text-label-md text-primary hover:text-on-surface bg-surface-container-lowest px-space-sm py-0.5 rounded border border-outline-variant retro-btn whitespace-nowrap">
-              Copy Prompt
-            </button>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-space-md">
-        <div>
-          <h1 class="font-headline-lg text-headline-lg text-on-surface">History & Library</h1>
-          <p class="font-body-md text-body-md text-on-surface-variant">Asset repository populated from fulfilled prompts in <code class="bg-surface-container px-1 py-0.5 rounded text-primary font-bold">data/prompts.json</code></p>
-        </div>
-      </div>
-
-      <!-- Search & Filters -->
-      <div class="bg-surface-container-lowest p-space-md rounded-lg border border-outline-variant flex flex-wrap items-center justify-between gap-space-md retro-card">
-        <div class="flex flex-wrap rounded border border-outline-variant overflow-hidden text-label-sm font-label-sm">
-          <button onclick="setLibraryTypeFilter('all')" class="px-space-sm py-1 ${state.libraryTypeFilter === 'all' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">All Assets</button>
-          <button onclick="setLibraryTypeFilter('video')" class="px-space-sm py-1 ${state.libraryTypeFilter === 'video' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Videos</button>
-          <button onclick="setLibraryTypeFilter('voice')" class="px-space-sm py-1 ${state.libraryTypeFilter === 'voice' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Voice Stems</button>
-          <button onclick="setLibraryTypeFilter('image')" class="px-space-sm py-1 ${state.libraryTypeFilter === 'image' ? 'bg-secondary-container text-on-primary font-bold' : 'bg-surface-container-low text-on-surface-variant hover:bg-surface'}">Images</button>
-        </div>
-
-        <div class="relative w-full sm:w-auto min-w-0 sm:min-w-[260px] flex-1">
-          <input type="text" value="${state.librarySearch}" oninput="handleLibrarySearch(this.value)" placeholder="Search library prompts or models..." class="w-full bg-surface-container-low border border-outline-variant rounded px-space-md py-1 text-body-sm text-on-surface focus:outline-none focus:border-primary" />
-          <span class="material-symbols-outlined absolute right-2 top-1.5 text-on-surface-variant text-[18px]">search</span>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-desktop">
-        ${cards}
-      </div>
-    </div>
-  `;
-}
-
-function setLibraryTypeFilter(val) {
-  state.libraryTypeFilter = val;
-  renderCurrentScreen();
-}
-
-function handleLibrarySearch(val) {
-  state.librarySearch = val;
-  renderCurrentScreen();
-}
-
-async function copyRawText(txt) {
-  await navigator.clipboard.writeText(txt);
-  showToast('Copied to clipboard!');
-}
-
-// =========================================================================
-// 5. SCRIPT VIEWER SCREEN (Wired to hookscore.py & yt-ideate)
-// =========================================================================
-async function renderScriptViewerScreen(container) {
-  const res = await fetch('/api/scripts');
-  const scripts = await res.json();
-  state.scripts = scripts;
-
-  let scriptListItems = '';
-  let activeScript = {};
-
-  if (scripts.length === 0) {
-    scriptListItems = `
-      <div class="p-space-md text-center text-on-surface-variant text-body-sm">
-        No episode scripts yet.<br/>
-        <button onclick="openCreateEpisodeModal()" class="mt-2 text-primary underline font-bold">Create an episode</button> to generate scripts!
-      </div>
-    `;
-    activeScript = {
-      title: 'Script Studio',
-      episode_id: 'None',
-      content: '# No Active Episode\n\nCreate a new Short episode or run /yt-ideate to draft a script with scored retention beats.'
-    };
-  } else {
-    const activeEpId = state.selectedEpisodeForScript || scripts[0].episode_id;
-    activeScript = scripts.find(s => s.episode_id === activeEpId) || scripts[0];
-    state.activeScriptContent = activeScript.content || '';
-
-    scripts.forEach(s => {
-      const isSelected = s.episode_id === activeScript.episode_id;
-      scriptListItems += `
-        <div onclick="selectScriptForEditor('${s.episode_id}')" class="p-space-md rounded border border-outline-variant cursor-pointer transition-colors ${isSelected ? 'bg-surface-container-low border-l-4 border-l-primary-container font-semibold' : 'bg-surface-container-lowest hover:bg-surface'}">
-          <div class="flex items-center justify-between">
-            <span class="font-headline-sm text-headline-sm text-on-surface">${s.title}</span>
-            <span class="font-label-sm text-label-sm text-primary font-bold">${s.score}/100</span>
-          </div>
-          <div class="flex items-center justify-between mt-1 text-label-sm text-on-surface-variant font-label-sm">
-            <span>${s.status}</span>
-            <span>${s.target_duration}</span>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-space-md">
-        <div>
-          <h1 class="font-headline-lg text-headline-lg text-on-surface">Script Studio</h1>
-          <p class="font-body-md text-body-md text-on-surface-variant">Live script editor integrated with hook scoring (<code class="bg-surface-container px-1 py-0.5 rounded text-primary font-bold">hookscore.py</code>) and voice direction.</p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button onclick="triggerIdeateModal()" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-space-xs rounded border border-outline-variant retro-btn flex items-center gap-1 whitespace-nowrap">
-            <span class="material-symbols-outlined text-[18px]">lightbulb</span>
-            <span>Generate Idea (/yt-ideate)</span>
-          </button>
-          <button onclick="triggerVoiceDirection()" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-space-xs rounded border border-outline-variant retro-btn flex items-center gap-1 whitespace-nowrap">
-            <span class="material-symbols-outlined text-[18px]">record_voice_over</span>
-            <span>Voice Direction</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-desktop items-start">
-        <div class="lg:col-span-4 bg-surface-container-lowest border border-outline-variant rounded-lg p-space-md flex flex-col gap-space-sm retro-card">
-          <span class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-semibold">Episode Scripts</span>
-          <div class="flex flex-col gap-space-xs max-h-[600px] overflow-y-auto">
-            ${scriptListItems}
-          </div>
-        </div>
-
-        <div class="lg:col-span-8 bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-          <div class="flex flex-wrap items-center justify-between gap-space-xs pb-space-xs border-b border-outline-variant">
-            <div>
-              <h2 class="font-headline-md text-headline-md text-on-surface">${activeScript.title || 'Script Editor'}</h2>
-              <span class="font-label-sm text-label-sm text-on-surface-variant">Episode: ${activeScript.episode_id || ''}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button onclick="scoreCurrentHook()" class="bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-1 rounded border border-on-surface retro-btn flex items-center gap-1 whitespace-nowrap">
-                <span class="material-symbols-outlined text-[16px]">speed</span>
-                <span>Score Hook (hookscore.py)</span>
-              </button>
-              <button onclick="saveActiveScript('${activeScript.episode_id}')" class="bg-primary text-on-primary font-label-md text-label-md px-space-md py-1 rounded border border-on-surface retro-btn flex items-center gap-1 whitespace-nowrap">
-                <span class="material-symbols-outlined text-[16px]">save</span>
-                <span>Save Script</span>
-              </button>
-            </div>
-          </div>
-
-          <div id="hook-score-panel" class="hidden bg-surface-container-low p-space-md rounded border border-outline-variant flex flex-col gap-1">
-            <div class="flex items-center justify-between">
-              <span class="font-headline-sm text-headline-sm text-on-surface">Hook Verdict</span>
-              <span id="hook-score-badge" class="font-metric-num text-metric-num text-primary font-bold"></span>
-            </div>
-            <pre id="hook-score-output" class="font-mono text-body-sm text-on-surface whitespace-pre-wrap mt-1"></pre>
-          </div>
-
-          <div id="voice-direction-panel" class="hidden bg-surface-container-low p-space-md rounded border border-outline-variant flex flex-col gap-space-sm">
-            <span class="font-headline-sm text-headline-sm text-on-surface">Voice & Delivery Direction (voice.md)</span>
-            <div id="voice-direction-cues" class="flex flex-col gap-space-xs text-body-sm text-on-surface"></div>
-          </div>
-
-          <textarea id="script-editor-textarea" class="w-full min-h-[420px] bg-surface-container-low p-space-md rounded border border-outline-variant font-mono text-body-sm text-on-surface leading-relaxed focus:outline-none focus:border-primary">${activeScript.content || ''}</textarea>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function selectScriptForEditor(episodeId) {
-  state.selectedEpisodeForScript = episodeId;
-  renderCurrentScreen();
-}
-
-async function saveActiveScript(episodeId) {
-  if (!episodeId || episodeId === 'None') {
-    showToast('Create an episode first before saving a script');
+function onBulkFileSelectionChange(fileList) {
+  const listEl = document.getElementById('bulk-upload-file-list');
+  if (!listEl) return;
+  const files = Array.from(fileList || []);
+  if (!files.length) {
+    listEl.classList.add('hidden');
+    listEl.innerHTML = '';
     return;
   }
-  const textarea = document.getElementById('script-editor-textarea');
-  if (!textarea) return;
-  const content = textarea.value;
+  listEl.classList.remove('hidden');
+  listEl.innerHTML = `<strong>${files.length} selected:</strong> ` +
+    files.slice(0, 6).map((f) => `<span>${escapeHtml(f.name)}</span>`).join(', ') +
+    (files.length > 6 ? ` <span>+${files.length - 6} more</span>` : '');
+}
 
-  showToast('Saving script to episode markdown file...');
+async function openBulkUploadModal(preselectEpisodeId = 'all') {
+  const select = document.getElementById('bulk-upload-episode-select');
+  if (select) {
+    if (!state.episodes.length) {
+      try { state.episodes = await apiJson('/api/episodes?filter=all'); } catch {}
+    }
+    select.innerHTML = `<option value="all">Auto-detect from filenames (All Episodes)</option>` +
+      state.episodes.map((ep) => `<option value="${escapeAttr(ep.id)}" ${ep.id === preselectEpisodeId ? 'selected' : ''}>${escapeHtml(ep.id)} — ${escapeHtml(ep.title)}</option>`).join('');
+  }
+  const inp = document.getElementById('bulk-upload-file-input');
+  if (inp) inp.value = '';
+  onBulkFileSelectionChange([]);
+  document.getElementById('bulk-upload-modal').classList.remove('hidden');
+}
+
+function closeBulkUploadModal() {
+  document.getElementById('bulk-upload-modal').classList.add('hidden');
+}
+
+async function submitBulkUploadZip(e) {
+  e.preventDefault();
+  const files = Array.from(document.getElementById('bulk-upload-file-input')?.files || []);
+  const epId = document.getElementById('bulk-upload-episode-select').value;
+  if (!files.length) return;
+  const btn = document.getElementById('btn-submit-bulk-upload');
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); btn.textContent = `Uploading (${files.length})...`; }
   try {
-    await fetch(`/api/scripts/${episodeId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content })
-    });
-    showToast('Script saved to episode folder successfully!');
-  } catch (err) {
-    showToast('Failed to save script: ' + err.message);
+    await uploadBulkFilesDirectly(files, epId);
+    closeBulkUploadModal();
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); btn.textContent = 'Auto-Match & Fulfill'; }
   }
 }
 
-async function scoreCurrentHook() {
-  const textarea = document.getElementById('script-editor-textarea');
-  if (!textarea) return;
-  const content = textarea.value;
-
-  const lines = content.split('\n').filter(l => l.trim() && !l.startsWith('#'));
-  const hookCandidate = lines.length ? lines[0] : content.slice(0, 100);
-
-  showToast('Running hookscore.py CLI on opening lines...');
-  try {
-    const res = await fetch('/api/scripts/hookscore', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hook: hookCandidate })
-    });
-    const result = await res.json();
-
-    const panel = document.getElementById('hook-score-panel');
-    const badge = document.getElementById('hook-score-badge');
-    const out = document.getElementById('hook-score-output');
-
-    badge.innerText = `${result.score}/100`;
-    out.innerText = result.raw_output || 'Scoring complete';
-    panel.classList.remove('hidden');
-    showToast(`Hook Score: ${result.score}/100!`);
-  } catch (err) {
-    showToast('Error scoring hook: ' + err.message);
-  }
-}
-
-async function triggerVoiceDirection() {
-  const textarea = document.getElementById('script-editor-textarea');
-  const content = textarea ? textarea.value : '';
-
-  showToast('Generating scene delivery cues with yt-voice-direction...');
-  try {
-    const res = await fetch('/api/skills/voice-direction', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ script: content })
-    });
-    const cues = await res.json();
-
-    const panel = document.getElementById('voice-direction-panel');
-    const container = document.getElementById('voice-direction-cues');
-
-    let html = '';
-    cues.forEach(c => {
-      html += `
-        <div class="p-space-xs bg-surface rounded border border-outline-variant">
-          <span class="font-bold text-primary">${c.scene}</span>:
-          <span class="text-on-surface-variant font-medium"> [Tone: ${c.tone} | Pacing: ${c.pacing}]</span>
-          <p class="text-on-surface mt-0.5"><em>${c.delivery_cue}</em></p>
-        </div>
-      `;
-    });
-
-    container.innerHTML = html;
-    panel.classList.remove('hidden');
-    showToast('Voice direction cues ready for Flow!');
-  } catch (err) {
-    showToast('Failed to generate voice direction: ' + err.message);
-  }
-}
-
-function triggerIdeateModal() {
-  document.getElementById('ideate-modal').classList.remove('hidden');
-}
-
-function closeIdeateModal() {
-  document.getElementById('ideate-modal').classList.add('hidden');
-  document.getElementById('ideate-result').classList.add('hidden');
-}
-
-async function runIdeateSkill(mode) {
-  const seedInput = document.getElementById('ideate-seed-input').value;
-  showToast(`Running /yt-ideate in ${mode === 'A' ? 'Mode A (Autonomous)' : 'Mode B (Seeded)'}...`);
-
-  try {
-    const res = await fetch('/api/skills/ideate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode, seed: seedInput })
-    });
-    const idea = await res.json();
-
-    const resultBox = document.getElementById('ideate-result');
-    document.getElementById('ideate-res-topic').innerText = idea.topic;
-    document.getElementById('ideate-res-angle').innerText = idea.angle;
-    document.getElementById('ideate-res-title').innerText = idea.working_title;
-    document.getElementById('ideate-res-thumb').innerText = idea.thumbnail_concept;
-    document.getElementById('ideate-res-why').innerText = idea.why_this_works;
-    resultBox.classList.remove('hidden');
-
-    showToast('Finished idea proposed! You can inject this directly into an episode.');
-  } catch (err) {
-    showToast('Ideate error: ' + err.message);
-  }
-}
-
-// =========================================================================
-// 6. CALENDAR SCREEN (Real Date Assignment & Paused YouTube OAuth Notice)
-// =========================================================================
-async function renderCalendarScreen(container) {
-  const res = await fetch('/api/calendar');
-  const data = await res.json();
-  const episodes = data.episodes || [];
-
-  let episodeSlotCards = '';
-  if (episodes.length === 0) {
-    episodeSlotCards = `
-      <div class="col-span-full bg-surface-container-low border border-dashed border-outline-variant rounded p-space-xl text-center text-on-surface-variant">
-        <span class="material-symbols-outlined text-[36px] text-primary mb-1 inline-block">event_busy</span>
-        <h4 class="font-headline-sm text-on-surface">No Episodes Scheduled</h4>
-        <p class="text-body-sm text-on-surface-variant mt-1">Episodes created in your pipeline can be scheduled to target release slots here.</p>
-        <button onclick="openCreateEpisodeModal()" class="mt-2 text-primary font-bold underline">Create a Short</button>
-      </div>
-    `;
-  } else {
-    episodes.forEach(e => {
-      episodeSlotCards += `
-        <div class="p-space-md rounded border border-outline-variant bg-surface flex flex-col justify-between gap-space-xs retro-card">
-          <div class="flex flex-col gap-1">
-            <div class="flex flex-wrap items-center justify-between gap-1">
-              <span class="font-label-sm text-label-sm text-primary font-bold">#${e.episode_number}</span>
-              <span class="font-label-sm text-label-sm bg-surface-container-high px-2 py-0.5 rounded font-semibold text-on-surface whitespace-nowrap">${e.scheduled_date || 'Unscheduled'}</span>
-            </div>
-            <span class="font-headline-sm text-headline-sm text-on-surface line-clamp-1">${e.title}</span>
-            <span class="text-body-sm text-on-surface-variant line-clamp-1">${e.stage}</span>
-          </div>
-          <div class="pt-space-xs border-t border-outline-variant flex flex-wrap items-center justify-between gap-2">
-            <button onclick="openAssignDateModal('${e.id}', '${e.title.replace(/'/g, "\\'")}', '${e.scheduled_date || ''}')" class="font-label-md text-label-md text-primary bg-surface-container-lowest px-space-sm py-1 rounded border border-outline-variant hover:bg-surface-container retro-btn flex items-center gap-1 whitespace-nowrap">
-              <span class="material-symbols-outlined text-[14px]">event</span>
-              <span>Assign Date</span>
-            </button>
-          </div>
-        </div>
-      `;
-    });
-  }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-space-md">
-        <div>
-          <h1 class="font-headline-lg text-headline-lg text-on-surface">Release Calendar</h1>
-          <p class="font-body-md text-body-md text-on-surface-variant">Assign real release dates to episodes; saved directly into <code class="bg-surface-container px-1 py-0.5 rounded text-primary font-bold">data/episodes.json</code></p>
-        </div>
-        <div class="flex items-center gap-space-sm">
-          <button onclick="handleScheduleAllClick()" class="bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-space-xs rounded border border-on-surface retro-btn flex items-center gap-1 whitespace-nowrap">
-            <span class="material-symbols-outlined text-[18px]">auto_schedule</span>
-            <span>Schedule All (YouTube OAuth)</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Schedule Notice Banner -->
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-md flex items-center gap-space-md retro-card">
-        <span class="material-symbols-outlined text-secondary text-[24px]">info</span>
-        <div class="flex flex-col">
-          <span class="text-body-sm font-bold text-on-surface">YouTube API OAuth Paused Intentionally</span>
-          <span class="text-[12px] text-on-surface-variant">You can assign dates manually to organize your workflow. Direct automated batch uploads will be connected once OAuth credentials are configured.</span>
-        </div>
-      </div>
-
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-        <div class="flex items-center justify-between pb-space-xs border-b border-outline-variant">
-          <span class="font-headline-md text-headline-md text-on-surface">Production Release Cadence</span>
-          <span class="font-label-sm text-label-sm text-primary font-bold">Optimal Release Window: 18:00 UTC</span>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md">
-          ${episodeSlotCards}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function handleScheduleAllClick() {
-  showToast('YouTube API automated batch-upload is paused until OAuth is configured. Dates are saved locally!');
-}
-
-function openAssignDateModal(epId, epTitle, currentDate) {
-  const modal = document.getElementById('assign-date-modal');
+function openAssignDateModal(epId, prefillDateIso = null) {
+  const ep = state.episodes.find((x) => x.id === epId) || state.calendar.episodes.find((x) => x.id === epId);
+  const todayIso = getLocalTodayIso();
   document.getElementById('modal-date-ep-id').value = epId;
-  document.getElementById('modal-date-ep-title').innerText = epTitle;
-  document.getElementById('modal-date-input').value = currentDate || 'Friday, 18:00 UTC';
-  modal.classList.remove('hidden');
+  document.getElementById('modal-date-ep-title').textContent = ep ? `${ep.id} — ${ep.title}` : epId;
+
+  const dateInp = document.getElementById('modal-date-input');
+  const timeInp = document.getElementById('modal-time-input');
+  const clearBtn = document.getElementById('btn-clear-schedule');
+
+  const parsedDate = prefillDateIso || extractScheduleDateIso(ep?.scheduled_date);
+  const initDate = parsedDate && parsedDate >= todayIso ? parsedDate : todayIso;
+  const parsedTime = extractScheduleTimeHHMM(ep?.scheduled_date) || state.calTargetTime || '18:00';
+  const initTime = getNextValidFutureTime(initDate, parsedTime) || '23:59';
+
+  if (dateInp) {
+    dateInp.min = todayIso;
+    dateInp.value = initDate;
+  }
+  if (timeInp) {
+    timeInp.value = initTime;
+  }
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', !(ep && ep.scheduled_date));
+  }
+
+  validateScheduleModalInputs();
+  document.getElementById('assign-date-modal').classList.remove('hidden');
+  state.activeModal = { type: 'assign-date', epId };
+  saveUiState();
+}
+
+function applyModalPresetTime(timeStr) {
+  const timeInp = document.getElementById('modal-time-input');
+  if (timeInp) timeInp.value = timeStr;
+  validateScheduleModalInputs();
+}
+
+function validateScheduleModalInputs() {
+  const dateInp = document.getElementById('modal-date-input');
+  const timeInp = document.getElementById('modal-time-input');
+  const warnEl = document.getElementById('modal-schedule-warn');
+  const saveBtn = document.getElementById('btn-save-schedule');
+  const presetBox = document.getElementById('modal-time-presets');
+
+  const dateVal = dateInp?.value || '';
+  const timeVal = timeInp?.value || '';
+  const todayIso = getLocalTodayIso();
+  const nowHHMM = getLocalNowHHMM();
+
+  if (timeInp) {
+    timeInp.min = dateVal === todayIso ? nowHHMM : '';
+  }
+
+  if (presetBox) {
+    const presets = ['09:00', '12:00', '15:00', '18:00', '21:00'];
+    presetBox.innerHTML = presets.map((t) => {
+      const disabled = dateVal === todayIso && t <= nowHHMM;
+      return `<button type="button" class="cal-preset-btn" ${disabled ? 'disabled title="Time has already passed today"' : ''} aria-pressed="${timeVal === t}" onclick="applyModalPresetTime('${t}')">${t}</button>`;
+    }).join('');
+  }
+
+  let errMsg = '';
+  if (!dateVal) {
+    errMsg = 'Select a release date.';
+  } else if (dateVal < todayIso) {
+    errMsg = `Cannot schedule on a past date (${dateVal}). Choose ${todayIso} or later.`;
+  } else if (!timeVal) {
+    errMsg = 'Select a release time.';
+  } else if (dateVal === todayIso && timeVal <= nowHHMM) {
+    errMsg = `Cannot schedule in the past — for Today (${todayIso}), pick a time after ${nowHHMM}.`;
+  }
+
+  if (warnEl) {
+    warnEl.textContent = errMsg;
+    warnEl.classList.toggle('hidden', !errMsg);
+  }
+  if (saveBtn) saveBtn.disabled = Boolean(errMsg);
+  return !errMsg;
 }
 
 function closeAssignDateModal() {
   document.getElementById('assign-date-modal').classList.add('hidden');
+  state.activeModal = null;
+  saveUiState();
+}
+
+async function clearScheduleFromModal() {
+  const epId = document.getElementById('modal-date-ep-id').value;
+  if (!epId) return;
+  closeAssignDateModal();
+  await unassignCalendarSlot(epId);
 }
 
 async function submitAssignDate(e) {
   e.preventDefault();
+  if (!validateScheduleModalInputs()) return;
   const epId = document.getElementById('modal-date-ep-id').value;
-  const newDate = document.getElementById('modal-date-input').value;
-
-  showToast(`Assigning release date to ${newDate}...`);
+  const dateVal = document.getElementById('modal-date-input').value;
+  const timeVal = document.getElementById('modal-time-input').value;
+  const dateLabel = `${dateVal} ${timeVal}`;
+  if (!epId || !dateVal || !timeVal) return;
   try {
-    const res = await fetch('/api/calendar/assign', {
+    await apiJson('/api/calendar/assign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ episode_id: epId, date_label: newDate })
+      body: JSON.stringify({ episode_id: epId, date_label: dateLabel, scheduled_time: timeVal })
     });
-    if (res.ok) {
-      showToast('Date assigned and saved to data/episodes.json!');
-      closeAssignDateModal();
-      renderCurrentScreen();
-    } else {
-      showToast('Failed to assign date');
-    }
+    state.calFreshIds.add(epId);
+    state.calTargetTime = timeVal;
+    closeAssignDateModal();
+    showToast(`Scheduled ${epId} -> ${dateLabel}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
   } catch (err) {
-    showToast('Error: ' + err.message);
+    showToast(err.message);
   }
 }
 
-// =========================================================================
-// 7. PUBLISH LOG SCREEN (Empty/Placeholder State Until Uploads Exist)
-// =========================================================================
-async function renderPublishLogScreen(container) {
-  const res = await fetch('/api/publish-log');
-  const log = await res.json();
+/* =========================================================
+   PREVIEW MODAL (STORYBOARD / FINAL RENDER / LIBRARY) & EPISODE CRUD
+   ========================================================= */
 
-  let content = '';
-  if (!log || log.length === 0) {
-    content = `
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-xl flex flex-col items-center justify-center text-center gap-space-sm retro-card">
-        <span class="material-symbols-outlined text-[48px] text-primary">publish</span>
-        <h3 class="font-headline-md text-headline-md text-on-surface">No Published Shorts Yet</h3>
-        <p class="font-body-md text-body-md text-on-surface-variant max-w-md">
-          This historical ledger is structurally ready. When you release completed Shorts to your YouTube channel, their views, viewer retention %, and video links will be tracked here.
-        </p>
-        <button onclick="navigateTo('calendar')" class="mt-space-sm bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-space-xs rounded border border-on-surface retro-btn">
-          View Scheduled Releases
-        </button>
-      </div>
-    `;
-  } else {
-    let rows = '';
-    log.forEach(item => {
-      rows += `
-        <tr class="border-b border-outline-variant hover:bg-surface-container-low transition-colors">
-          <td class="p-space-md font-headline-sm text-headline-sm text-on-surface">
-            ${item.episode}
-            <div class="font-body-sm text-body-sm text-on-surface-variant font-normal">${item.title}</div>
-          </td>
-          <td class="p-space-md text-body-sm text-on-surface-variant">${item.published_day}<br/><span class="text-label-sm font-label-sm font-semibold">${item.published_slot}</span></td>
-          <td class="p-space-md text-body-sm text-on-surface-variant">${item.turnaround_main}</td>
-          <td class="p-space-md font-bold text-on-surface">${item.views}</td>
-          <td class="p-space-md">
-            <span class="bg-primary-container text-on-primary-container font-label-sm text-label-sm px-space-xs py-0.5 rounded font-semibold">${item.retention_label}</span>
-          </td>
-          <td class="p-space-md text-body-sm text-on-surface-variant">${item.state_note}</td>
-        </tr>
-      `;
+function closePreviewModal() {
+  const body = document.getElementById('preview-modal-body');
+  if (body) {
+    body.querySelectorAll('video, audio').forEach((mediaEl) => {
+      try {
+        mediaEl.pause();
+        mediaEl.removeAttribute('src');
+        mediaEl.load();
+      } catch {}
     });
-
-    content = `
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg overflow-hidden retro-card">
-        <table class="w-full text-left border-collapse">
-          <thead>
-            <tr class="bg-surface-container border-b border-outline-variant text-label-sm font-label-sm text-on-surface">
-              <th class="p-space-md">Episode</th>
-              <th class="p-space-md">Published Slot</th>
-              <th class="p-space-md">Turnaround</th>
-              <th class="p-space-md">Views</th>
-              <th class="p-space-md">Retention</th>
-              <th class="p-space-md">State Note</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows}
-          </tbody>
-        </table>
-      </div>
-    `;
+    body.innerHTML = '';
   }
-
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div>
-        <h1 class="font-headline-lg text-headline-lg text-on-surface">Publish Log</h1>
-        <p class="font-body-md text-body-md text-on-surface-variant">Historical ledger of published YouTube Shorts, viewer retention, and production turnaround</p>
-      </div>
-      ${content}
-    </div>
-  `;
+  document.getElementById('preview-modal')?.classList.add('hidden');
+  state.activeModal = null;
+  saveUiState();
 }
 
-// =========================================================================
-// 8. SETTINGS SCREEN (Working voice.md editor + Telegram Placeholder Section)
-// =========================================================================
-async function renderSettingsScreen(container) {
-  const res = await fetch('/api/settings');
-  const data = await res.json();
-  const voiceMd = data.voice_markdown || '';
-  const status = data.system_status || {};
+async function openStoryboardModal(epId) {
+  const ep = state.episodes.find((e) => e.id === epId);
+  document.getElementById('preview-modal-title').textContent = ep ? `Storyboard Preview — ${ep.id}: ${ep.title}` : `Storyboard — ${epId}`;
+  document.getElementById('preview-modal-sub').textContent = 'Review uploaded scene visuals and voice stems in story order before assembling.';
+  const body = document.getElementById('preview-modal-body');
+  const foot = document.getElementById('preview-modal-foot');
+  body.innerHTML = '<div class="route-loader" style="min-height:150px;"><span class="ui-spinner"></span><span>Loading storyboard stems...</span></div>';
+  document.getElementById('preview-modal').classList.remove('hidden');
+  state.activeModal = { type: 'storyboard', epId };
+  saveUiState();
 
-  container.innerHTML = `
-    <div class="w-full max-w-7xl mx-auto p-space-md lg:p-margin-desktop flex flex-col gap-space-lg">
-      <div>
-        <h1 class="font-headline-lg text-headline-lg text-on-surface">Channel Settings & Voice Profile</h1>
-        <p class="font-body-md text-body-md text-on-surface-variant">Master configuration for <code class="bg-surface-container px-1 py-0.5 rounded text-primary font-bold">.agents/youtube/voice.md</code> and YouTube Shorts automation tools</p>
-      </div>
-
-      <!-- Master voice.md Editor Card (Actually Reads/Writes Disk) -->
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-        <div class="flex flex-wrap items-center justify-between gap-space-xs pb-space-xs border-b border-outline-variant">
-          <div>
-            <h2 class="font-headline-md text-headline-md text-on-surface">Master Channel Voice (.agents/youtube/voice.md)</h2>
-            <p class="font-body-md text-body-md text-on-surface-variant">Read by every skill (yt-ideate, yt-script, yt-voice-direction). Live editor writes directly to disk.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button onclick="validateVoiceMd()" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-1 rounded border border-outline-variant retro-btn whitespace-nowrap">
-              Validate Markdown
-            </button>
-            <button onclick="saveVoiceMd()" class="bg-primary text-on-primary font-label-md text-label-md px-space-md py-1 rounded border border-on-surface retro-btn flex items-center gap-1 whitespace-nowrap">
-              <span class="material-symbols-outlined text-[16px]">save</span>
-              <span>Save voice.md</span>
-            </button>
-          </div>
-        </div>
-
-        <textarea id="settings-voice-textarea" class="w-full min-h-[380px] bg-surface-container-low p-space-md rounded border border-outline-variant font-mono text-body-sm text-on-surface leading-relaxed focus:outline-none focus:border-primary">${voiceMd}</textarea>
-      </div>
-
-      <!-- Telegram Bot Notification Status (Placeholder Section for next wiring) -->
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-        <div class="flex flex-wrap items-center justify-between gap-2 pb-space-xs border-b border-outline-variant">
-          <div>
-            <h2 class="font-headline-md text-headline-md text-on-surface">Telegram Notification Dispatcher</h2>
-            <p class="font-body-md text-body-md text-on-surface-variant">Instant mobile alert dispatch when scenes finish generating or ready for assembly</p>
-          </div>
-          <span class="bg-tertiary-fixed-dim text-on-tertiary-container font-label-sm text-label-sm px-space-xs py-0.5 rounded font-semibold whitespace-nowrap">Wiring In Next Step</span>
-        </div>
-
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-space-md">
-          <div class="flex flex-col gap-1">
-            <label class="text-label-sm font-semibold text-on-surface">Telegram Bot Token:</label>
-            <input type="password" id="telegram-token" value="6291048128:AAHj9xkLq1zM0P_N-9VpQz_8mKjL2x0W" class="bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm text-on-surface" />
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-label-sm font-semibold text-on-surface">Target Chat ID:</label>
-            <input type="text" id="telegram-chat-id" value="582910481" class="bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm text-on-surface" />
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-space-xs border-t border-outline-variant">
-          <button onclick="handleTelegramPing()" class="bg-surface-container-lowest text-on-surface font-label-md text-label-md px-space-md py-1 rounded border border-outline-variant retro-btn flex items-center gap-1 whitespace-nowrap">
-            <span class="material-symbols-outlined text-[16px]">send</span>
-            <span>Send Test Ping</span>
-          </button>
-          <button onclick="showToast('Telegram connection credentials saved')" class="bg-secondary-container text-on-primary font-label-md text-label-md px-space-md py-1 rounded border border-on-surface retro-btn whitespace-nowrap">
-            Save Bot Settings
-          </button>
-        </div>
-      </div>
-
-      <!-- Integration Telemetry Card -->
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-space-lg flex flex-col gap-space-md retro-card">
-        <h2 class="font-headline-md text-headline-md text-on-surface">Integration Telemetry</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-space-md">
-          <div class="p-space-md rounded border border-outline-variant bg-surface flex flex-col gap-1">
-            <span class="font-label-sm text-label-sm text-on-surface-variant font-semibold">Gemini / AI Studio Workflow</span>
-            <span class="font-headline-sm text-headline-sm text-primary">${status.gemini_api}</span>
-          </div>
-          <div class="p-space-md rounded border border-outline-variant bg-surface flex flex-col gap-1">
-            <span class="font-label-sm text-label-sm text-on-surface-variant font-semibold">YouTube Data API</span>
-            <span class="font-headline-sm text-headline-sm text-on-surface">${status.youtube_oauth}</span>
-          </div>
-          <div class="p-space-md rounded border border-outline-variant bg-surface flex flex-col gap-1">
-            <span class="font-label-sm text-label-sm text-on-surface-variant font-semibold">Loaded Local Skills</span>
-            <span class="font-headline-sm text-headline-sm text-primary">${(status.skills_loaded || []).length} Skills Active</span>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function handleTelegramPing() {
-  showToast('Telegram test ping dispatched — functional webhook wiring comes next!');
-}
-
-async function saveVoiceMd() {
-  const textarea = document.getElementById('settings-voice-textarea');
-  if (!textarea) return;
-  const content = textarea.value;
-
-  showToast('Saving master voice.md directly to .agents/youtube/voice.md...');
   try {
-    const res = await fetch('/api/settings/voice', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ voice_markdown: content })
-    });
-    if (res.ok) {
-      showToast('voice.md saved and injected into pipeline!');
-    } else {
-      showToast('Failed to save voice.md');
-    }
+    const sb = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/storyboard`);
+    const scenes = Array.isArray(sb.scenes) ? sb.scenes : [];
+    document.getElementById('preview-modal-sub').textContent =
+      `${scenes.length} scene(s) · ${sb.ready_visuals || 0} visuals ready · ${sb.ready_voices || 0} voice stems ready`;
+
+    const sbMusicUrl = sb.music_file ? `${resolveAssetUrl(sb.music_file)}?t=${encodeURIComponent(sb.music_version || '1')}` : '';
+    const sbMusicVol = Number(sb.music_volume ?? 0.22);
+    const musicBannerHtml = sbMusicUrl ? `
+      <div class="tracker-music-bar" style="margin-bottom:var(--s3);">
+        <div class="tracker-music-top">
+          <div class="music-info">
+            <strong>Backing Music: ${escapeHtml(sb.music_name || 'Track')}</strong>
+            <span style="font-size:0.76rem; color:var(--ink-muted);">Mix level: ${Math.round(sbMusicVol * 100)}%</span>
+          </div>
+        </div>
+        <audio class="tracker-music-player" controls preload="metadata" data-vol="${sbMusicVol}" onloadedmetadata="this.volume=Math.max(0.05,Math.min(1,Number(this.dataset.vol||0.22)))" onplay="this.volume=Math.max(0.05,Math.min(1,Number(this.dataset.vol||0.22)))" src="${escapeAttr(sbMusicUrl)}"></audio>
+      </div>
+    ` : '';
+
+    body.innerHTML = scenes.length ? `
+      ${musicBannerHtml}
+      <div class="storyboard-grid">
+        ${scenes.map((sc) => {
+          const vidUrl = sc.video_path ? resolveAssetUrl(sc.video_path) : '';
+          const imgUrl = sc.image_path ? resolveAssetUrl(sc.image_path) : '';
+          const voiceUrl = sc.voice_path ? resolveAssetUrl(sc.voice_path) : '';
+          return `
+            <div class="storyboard-card">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <strong style="font-family:var(--font-head); font-size:0.9rem;">Scene ${sc.scene_number}: ${escapeHtml(sc.scene)}</strong>
+                <span class="spec-chip">${vidUrl ? 'Video' : (imgUrl ? 'Image' : 'Missing visual')}</span>
+              </div>
+              ${vidUrl
+                ? `<video controls playsinline preload="metadata" src="${escapeAttr(vidUrl)}"></video>`
+                : (imgUrl
+                    ? `<img src="${escapeAttr(imgUrl)}" alt="Scene ${sc.scene_number}" />`
+                    : `<div style="padding:20px; text-align:center; border:1px dashed var(--line-strong); border-radius:4px; font-size:0.8rem; color:var(--ink-muted);">No video/image uploaded yet</div>`)
+              }
+              ${voiceUrl
+                ? `<audio controls preload="metadata" src="${escapeAttr(voiceUrl)}"></audio>`
+                : `<div style="font-size:0.78rem; color:var(--ink-muted);">No voice audio uploaded yet</div>`
+              }
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '<div class="empty">No scene stems found for this episode.</div>';
+
+    foot.innerHTML = `
+      ${sb.output_file ? `<button type="button" class="btn btn-teal" data-eid="${escapeAttr(epId)}" onclick="openFinalVideoPreview(this.dataset.eid)">Watch Final Render</button>` : ''}
+      <button type="button" class="btn btn-primary" data-eid="${escapeAttr(epId)}" onclick="closePreviewModal(); triggerEpisodeAssembly(this.dataset.eid)">Assemble Final Cut</button>
+      <button type="button" class="btn" onclick="closePreviewModal()">Close</button>
+    `;
   } catch (err) {
-    showToast('Save error: ' + err.message);
+    body.innerHTML = `<div class="vault-err">${escapeHtml(err.message)}</div>`;
+    foot.innerHTML = '<button type="button" class="btn" onclick="closePreviewModal()">Close</button>';
   }
 }
 
-function validateVoiceMd() {
-  const textarea = document.getElementById('settings-voice-textarea');
-  if (!textarea || !textarea.value.trim()) {
-    showToast('voice.md is empty');
+async function openFinalVideoPreview(epId) {
+  const ep = state.episodes.find((e) => e.id === epId);
+  const body = document.getElementById('preview-modal-body');
+  const foot = document.getElementById('preview-modal-foot');
+  document.getElementById('preview-modal-title').textContent = ep ? `Final Cut — ${ep.id}: ${ep.title}` : `Final Cut — ${epId}`;
+  document.getElementById('preview-modal-sub').textContent = ep?.output_file || 'final_render.mp4';
+  body.innerHTML = '<div class="route-loader" style="min-height:180px;"><span class="ui-spinner"></span><span>Loading final video...</span></div>';
+  document.getElementById('preview-modal').classList.remove('hidden');
+  state.activeModal = { type: 'final-video', epId };
+  saveUiState();
+  let outFile = ep?.output_file;
+  if (!outFile) {
+    try {
+      const sb = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/storyboard`);
+      outFile = sb.output_file;
+    } catch {}
+  }
+  const url = outFile ? resolveAssetUrl(outFile) : '';
+  document.getElementById('preview-modal-sub').textContent = outFile || 'final_render.mp4';
+
+  if (!url) {
+    body.innerHTML = '<div class="vault-err">final_render.mp4 not found on disk yet. Run Assemble Final Cut first.</div>';
+    foot.innerHTML = '<button type="button" class="btn" onclick="closePreviewModal()">Close</button>';
+  } else {
+    body.innerHTML = `
+      <div class="video-stage">
+        <video controls autoplay playsinline src="${escapeAttr(url)}?t=${Date.now()}"></video>
+      </div>
+    `;
+    foot.innerHTML = `
+      <button type="button" class="btn" data-eid="${escapeAttr(epId)}" onclick="openStoryboardModal(this.dataset.eid)">View Scene Stems</button>
+      <a class="btn btn-primary" href="${escapeAttr(url)}" download="final_render.mp4">Download MP4</a>
+      <button type="button" class="btn" onclick="closePreviewModal()">Close</button>
+    `;
+  }
+  document.getElementById('preview-modal').classList.remove('hidden');
+}
+
+function switchEditModalTab(tab) {
+  const isStudio = tab !== 'meta';
+  document.getElementById('edit-tab-btn-studio')?.setAttribute('aria-pressed', String(isStudio));
+  document.getElementById('edit-tab-btn-meta')?.setAttribute('aria-pressed', String(!isStudio));
+  document.getElementById('edit-panel-studio')?.classList.toggle('hidden', !isStudio);
+  document.getElementById('edit-episode-form')?.classList.toggle('hidden', isStudio);
+  if (state.activeModal && state.activeModal.type === 'edit-episode') {
+    state.activeModal.tab = isStudio ? 'studio' : 'meta';
+    saveUiState();
+  }
+}
+
+const _studioAudioState = {
+  ctx: null,
+  vidGain: null,
+  audGain: null,
+  rawRel: null,
+  rawVer: null,
+  outRel: null,
+  outVer: null,
+  mode: 'video',
+  eventsBound: false
+};
+
+function _ensureStudioWebAudio() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return false;
+  if (!_studioAudioState.ctx) {
+    try {
+      _studioAudioState.ctx = new AudioCtx();
+    } catch {
+      return false;
+    }
+  }
+  const ctx = _studioAudioState.ctx;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+  const vidEl = document.getElementById('studio-edit-video');
+  const audEl = document.getElementById('studio-edit-audio');
+  if (vidEl && !vidEl._waSource) {
+    try {
+      const src = ctx.createMediaElementSource(vidEl);
+      const gain = ctx.createGain();
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      vidEl._waSource = src;
+      _studioAudioState.vidGain = gain;
+    } catch {}
+  }
+  if (audEl && !audEl._waSource) {
+    try {
+      const src = ctx.createMediaElementSource(audEl);
+      const gain = ctx.createGain();
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      audEl._waSource = src;
+      _studioAudioState.audGain = gain;
+    } catch {}
+  }
+  return true;
+}
+
+function _applyStudioGainsLive() {
+  const vVol = Math.max(0.0, Math.min(1.6, Number(document.getElementById('ed-voice-vol')?.value ?? 1.0)));
+  const mVol = Math.max(0.0, Math.min(1.0, Number(document.getElementById('ed-music-vol')?.value ?? 0.22)));
+  const vEl = document.getElementById('ed-voice-vol-val');
+  const mEl = document.getElementById('ed-music-vol-val');
+  const vNum = document.getElementById('ed-voice-vol-pct');
+  const mNum = document.getElementById('ed-music-vol-pct');
+  if (vEl) vEl.textContent = `${Math.round(vVol * 100)}%`;
+  if (mEl) mEl.textContent = `${Math.round(mVol * 100)}%`;
+  if (vNum && document.activeElement !== vNum) vNum.value = String(Math.round(vVol * 100));
+  if (mNum && document.activeElement !== mNum) mNum.value = String(Math.round(mVol * 100));
+
+  const vidEl = document.getElementById('studio-edit-video');
+  const audEl = document.getElementById('studio-edit-audio');
+  const vGain = levelRatioToGain(vVol);
+  const mGain = levelRatioToGain(mVol);
+  if (_studioAudioState.vidGain && _studioAudioState.ctx) {
+    _studioAudioState.vidGain.gain.setValueAtTime(vGain, _studioAudioState.ctx.currentTime);
+  } else if (vidEl) {
+    vidEl.volume = Math.min(1.0, vGain);
+  }
+  if (_studioAudioState.audGain && _studioAudioState.ctx) {
+    _studioAudioState.audGain.gain.setValueAtTime(mGain, _studioAudioState.ctx.currentTime);
+  } else if (audEl) {
+    audEl.volume = Math.min(1.0, mGain);
+  }
+}
+
+function _getStudioMusicSlicePosition(videoTimeSec) {
+  const audEl = document.getElementById('studio-edit-audio');
+  const mStart = Math.max(0, Number(document.getElementById('ed-music-start')?.value || 0));
+  const endRaw = document.getElementById('ed-music-end')?.value.trim();
+  const trackDur = (audEl && Number.isFinite(audEl.duration) && audEl.duration > 0) ? audEl.duration : 0;
+  let mEnd = (endRaw !== '' && endRaw !== undefined) ? Number(endRaw) : trackDur;
+  if (!Number.isFinite(mEnd) || mEnd <= mStart + 0.3) mEnd = trackDur;
+  if (mEnd > mStart + 0.3) {
+    const sliceLen = mEnd - mStart;
+    return mStart + (Math.max(0, videoTimeSec) % sliceLen);
+  }
+  return mStart + Math.max(0, videoTimeSec);
+}
+
+function _bindStudioLiveMediaEvents() {
+  if (_studioAudioState.eventsBound) return;
+  _studioAudioState.eventsBound = true;
+  const vidEl = document.getElementById('studio-edit-video');
+  const audEl = document.getElementById('studio-edit-audio');
+  if (!vidEl || !audEl) return;
+
+  vidEl.addEventListener('play', () => {
+    _ensureStudioWebAudio();
+    _applyStudioGainsLive();
+    vidEl.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
+    if (_studioAudioState.mode === 'audio' && _studioAudioState.rawRel && audEl.getAttribute('src')) {
+      try {
+        audEl.currentTime = _getStudioMusicSlicePosition(vidEl.currentTime || 0);
+        audEl.play().catch(() => {});
+      } catch {}
+    }
+  });
+  vidEl.addEventListener('pause', () => {
+    if (_studioAudioState.mode === 'audio' && _studioAudioState.rawRel && !audEl.paused) {
+      try { audEl.pause(); } catch {}
+    }
+  });
+  vidEl.addEventListener('seeking', () => {
+    if (_studioAudioState.mode === 'audio' && _studioAudioState.rawRel && audEl.getAttribute('src')) {
+      try { audEl.currentTime = _getStudioMusicSlicePosition(vidEl.currentTime || 0); } catch {}
+    }
+  });
+  audEl.addEventListener('play', () => {
+    _ensureStudioWebAudio();
+    _applyStudioGainsLive();
+    const mStart = Math.max(0, Number(document.getElementById('ed-music-start')?.value || 0));
+    const endRaw = document.getElementById('ed-music-end')?.value.trim();
+    const mEnd = (endRaw !== '' && endRaw !== undefined) ? Number(endRaw) : null;
+    if (audEl.paused === false && mStart > 0 && audEl.currentTime < mStart - 0.15) {
+      audEl.currentTime = mStart;
+    }
+    if (mEnd && audEl.currentTime >= mEnd) {
+      audEl.currentTime = mStart;
+    }
+  });
+  audEl.addEventListener('timeupdate', () => {
+    const mStart = Math.max(0, Number(document.getElementById('ed-music-start')?.value || 0));
+    const endRaw = document.getElementById('ed-music-end')?.value.trim();
+    const mEnd = (endRaw !== '' && endRaw !== undefined) ? Number(endRaw) : null;
+    if (mEnd && mEnd > mStart + 0.3 && audEl.currentTime >= mEnd) {
+      audEl.currentTime = mStart;
+    }
+  });
+}
+
+function _syncStudioVideoSourceForMode(mode) {
+  const vidEl = document.getElementById('studio-edit-video');
+  if (!vidEl) return;
+  const wantRaw = mode === 'audio' && Boolean(_studioAudioState.rawRel);
+  const targetRel = wantRaw ? _studioAudioState.rawRel : _studioAudioState.outRel;
+  const targetVer = wantRaw ? _studioAudioState.rawVer : _studioAudioState.outVer;
+  if (!targetRel) return;
+  const targetUrl = `${resolveAssetUrl(targetRel)}?t=${encodeURIComponent(targetVer || '1')}`;
+  if (vidEl.getAttribute('src') === targetUrl) return;
+  const prevTime = Number(vidEl.currentTime || 0);
+  const wasPlaying = !vidEl.paused;
+  vidEl.src = targetUrl;
+  vidEl.load();
+  vidEl.addEventListener('loadedmetadata', () => {
+    try {
+      if (prevTime > 0 && prevTime < vidEl.duration) vidEl.currentTime = prevTime;
+      vidEl.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
+      if (wasPlaying) vidEl.play().catch(() => {});
+    } catch {}
+  }, { once: true });
+}
+
+function switchStudioSubTab(mode) {
+  const validMode = ['video', 'look', 'audio'].includes(mode) ? mode : 'video';
+  const isVideo = validMode === 'video';
+  const isLook = validMode === 'look';
+  const isAudio = validMode === 'audio';
+  _studioAudioState.mode = validMode;
+
+  document.getElementById('studio-subtab-video')?.setAttribute('aria-pressed', String(isVideo));
+  document.getElementById('studio-subtab-look')?.setAttribute('aria-pressed', String(isLook));
+  document.getElementById('studio-subtab-audio')?.setAttribute('aria-pressed', String(isAudio));
+  document.getElementById('studio-pane-video')?.classList.toggle('hidden', !isVideo);
+  document.getElementById('studio-pane-look')?.classList.toggle('hidden', !isLook);
+  document.getElementById('studio-pane-audio')?.classList.toggle('hidden', !isAudio);
+
+  const hint = document.getElementById('studio-active-mode-hint');
+  if (hint) {
+    hint.textContent = isAudio
+      ? 'Voice Boost, Music Volume & Cut'
+      : (isLook ? 'Colors, Brightness & Text Overlay' : 'Ratio, Zoom, Rotate & Trim');
+  }
+  const audEl = document.getElementById('studio-edit-audio');
+  if (!isAudio && audEl && !audEl.paused) {
+    try { audEl.pause(); } catch {}
+  }
+  _syncStudioVideoSourceForMode(validMode);
+  const liveNote = document.getElementById('studio-audio-live-note');
+  if (liveNote) {
+    liveNote.textContent = _studioAudioState.rawRel
+      ? 'Live Mix Preview active — press Play on video or audio and adjust % sliders in real time!'
+      : 'Press Play on the track below to preview volume & cut points, then click Apply Edits to Video →';
+  }
+  if (state.activeModal && state.activeModal.type === 'edit-episode') {
+    state.activeModal.subtab = validMode;
+    saveUiState();
+  }
+}
+
+function setStudioVideoLoader(show, msg = 'Rendering edits...') {
+  const el = document.getElementById('studio-video-loader');
+  const txt = document.getElementById('studio-video-loader-text');
+  if (txt && msg) txt.textContent = msg;
+  if (el) el.classList.toggle('hidden', !show);
+}
+
+async function uploadStudioEditorMusic(file) {
+  const epId = document.getElementById('edit-ep-id')?.value;
+  if (!epId || !file) return;
+  const vol = Number(document.getElementById('ed-music-vol')?.value ?? 0.22);
+  const audEl = document.getElementById('studio-edit-audio');
+  if (audEl) { try { audEl.pause(); audEl.removeAttribute('src'); audEl.load(); } catch {} }
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('volume', String(vol));
+  try {
+    showToast(`Uploading ${file.name}...`);
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/music`, { method: 'POST', body: formData });
+    state.musicVersions[epId] = res.music_version || Date.now();
+    delete state.trackerStoryboards[epId];
+    if (audEl && res.music_file) {
+      audEl.src = `${resolveAssetUrl(res.music_file)}?t=${encodeURIComponent(state.musicVersions[epId])}`;
+      audEl.volume = Math.max(0.0, Math.min(1.0, vol));
+      audEl.load();
+    }
+    document.getElementById('studio-music-preview-wrap')?.classList.remove('hidden');
+    const badge = document.getElementById('studio-music-name');
+    if (badge) badge.textContent = res.music_name || file.name;
+    _setStudioMusicControlsEnabled(true);
+    showToast(`Attached ${file.name} — click Apply Edits to Video → to bake into MP4!`);
+  } catch (err) {
+    showToast(`Upload failed: ${err.message}`);
+  }
+}
+
+function onStudioControlPreview() {
+  const aspect = document.getElementById('ed-aspect')?.value || '9:16';
+  const rot = Number(document.getElementById('ed-rotation')?.value || 0);
+  const flipH = Boolean(document.getElementById('ed-flip-h')?.checked);
+  const zoom = Number(document.getElementById('ed-zoom')?.value || 1.0);
+  const panX = Number(document.getElementById('ed-pan-x')?.value || 0);
+  const panY = Number(document.getElementById('ed-pan-y')?.value || 0);
+  const color = document.getElementById('ed-color')?.value || 'none';
+  const bright = Number(document.getElementById('ed-brightness')?.value || 0);
+  const cont = Number(document.getElementById('ed-contrast')?.value || 1.0);
+  const sat = Number(document.getElementById('ed-saturation')?.value || 1.0);
+
+  const zLabel = document.getElementById('studio-zoom-label');
+  if (zLabel) {
+    zLabel.textContent = zoom > 1.01
+      ? `${zoom.toFixed(2)}x (Zoom In)`
+      : (zoom < 0.99 ? `${zoom.toFixed(2)}x (Zoom Out)` : '1.00x (Fit)');
+  }
+  const pxLabel = document.getElementById('ed-pan-x-val');
+  if (pxLabel) pxLabel.textContent = `${panX > 0 ? '+' : ''}${panX}%`;
+  const pyLabel = document.getElementById('ed-pan-y-val');
+  if (pyLabel) pyLabel.textContent = `${panY > 0 ? '+' : ''}${panY}%`;
+
+  const bVal = document.getElementById('ed-brightness-val');
+  if (bVal) bVal.textContent = `${bright > 0 ? '+' : ''}${Math.round(bright * 100)}%`;
+  const cVal = document.getElementById('ed-contrast-val');
+  if (cVal) cVal.textContent = `${Math.round(cont * 100)}%`;
+  const sVal = document.getElementById('ed-saturation-val');
+  if (sVal) sVal.textContent = `${Math.round(sat * 100)}%`;
+
+  const badge = document.getElementById('studio-preview-badge');
+  if (badge) {
+    badge.textContent = `${aspect} Live Preview (${zoom.toFixed(2)}x${rot ? ` · ${rot}°` : ''}${color !== 'none' ? ` · ${color}` : ''})`;
+  }
+
+  // Live text overlay preview on video stage
+  const ovText = (document.getElementById('ed-overlay-text')?.value || '').trim();
+  const ovPos = document.getElementById('ed-overlay-pos')?.value || 'top';
+  const ovStyle = document.getElementById('ed-overlay-style')?.value || 'shadow';
+  const ovSize = Number(document.getElementById('ed-overlay-size')?.value || 58);
+  const ovSizeLabel = document.getElementById('ed-overlay-size-val');
+  if (ovSizeLabel) ovSizeLabel.textContent = String(ovSize);
+  const ovEl = document.getElementById('studio-live-text-overlay');
+  if (ovEl) {
+    const matchesBaked = ovText && ovText === (state.studioBakedOverlayText || '');
+    if (ovText && !matchesBaked) {
+      ovEl.textContent = ovText;
+      ovEl.className = `studio-live-overlay pos-${ovPos} style-${ovStyle}`;
+      ovEl.style.fontSize = `${Math.max(12, Math.round(ovSize * 0.28))}px`;
+    } else {
+      ovEl.className = 'studio-live-overlay hidden';
+    }
+  }
+
+  const vid = document.getElementById('studio-edit-video');
+  if (vid) {
+    const bakedZoom = Number(state.studioBakedZoom || 1.0);
+    const relZoom = Math.max(0.5, zoom / bakedZoom);
+    const tx = zoom > 1.0 ? (-panX * 0.25) : 0;
+    const ty = zoom > 1.0 ? (-panY * 0.25) : 0;
+    const trParts = [];
+    if (Math.abs(relZoom - 1.0) > 0.01) trParts.push(`scale(${relZoom.toFixed(3)})`);
+    if (Math.abs(panX - Number(state.studioBakedPanX || 0)) > 1 || Math.abs(panY - Number(state.studioBakedPanY || 0)) > 1) {
+      trParts.push(`translate(${tx}%, ${ty}%)`);
+    }
+    if (rot !== Number(state.studioBakedRotation || 0)) trParts.push(`rotate(${rot}deg)`);
+    if (flipH !== Boolean(state.studioBakedFlipH)) trParts.push('scaleX(-1)');
+    vid.style.transform = trParts.length ? trParts.join(' ') : 'none';
+
+    const presetFilters = {
+      none: '',
+      vibrant: 'contrast(1.08) saturate(1.22) brightness(1.02)',
+      warm: 'contrast(1.05) saturate(1.12) brightness(1.03) sepia(0.14)',
+      moody: 'contrast(1.16) saturate(0.88) brightness(0.96)',
+      cinematic: 'contrast(1.12) saturate(0.94) brightness(0.98)',
+      bw: 'grayscale(1) contrast(1.12)'
+    };
+    const fParts = [];
+    if (color !== (state.studioBakedColor || 'none') && presetFilters[color]) {
+      fParts.push(presetFilters[color]);
+    }
+    if (Math.abs(bright - Number(state.studioBakedBrightness || 0)) > 0.005) fParts.push(`brightness(${(1 + bright).toFixed(2)})`);
+    if (Math.abs(cont - Number(state.studioBakedContrast || 1)) > 0.01) fParts.push(`contrast(${cont.toFixed(2)})`);
+    if (Math.abs(sat - Number(state.studioBakedSaturation || 1)) > 0.01) fParts.push(`saturate(${sat.toFixed(2)})`);
+    vid.style.filter = fParts.length ? fParts.join(' ') : 'none';
+    vid.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
+  }
+}
+
+function onStudioVoicePctSync(source) {
+  const slider = document.getElementById('ed-voice-vol');
+  const numInp = document.getElementById('ed-voice-vol-pct');
+  if (!slider || !numInp) return;
+  if (source === 'num') {
+    const pct = Math.max(0, Math.min(160, Math.round(Number(numInp.value || 0))));
+    slider.value = (pct / 100).toFixed(2);
+  }
+  _ensureStudioWebAudio();
+  onStudioAudioSliderChange();
+}
+
+function onStudioMusicPctSync(source) {
+  const slider = document.getElementById('ed-music-vol');
+  const numInp = document.getElementById('ed-music-vol-pct');
+  if (!slider || !numInp) return;
+  if (source === 'num') {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(numInp.value || 0))));
+    slider.value = (pct / 100).toFixed(2);
+  }
+  _ensureStudioWebAudio();
+  onStudioAudioSliderChange();
+}
+
+function setStudioMusicQuickPct(pct) {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(pct))));
+  const slider = document.getElementById('ed-music-vol');
+  const numInp = document.getElementById('ed-music-vol-pct');
+  if (slider) slider.value = (clamped / 100).toFixed(2);
+  if (numInp) numInp.value = String(clamped);
+  _ensureStudioWebAudio();
+  onStudioAudioSliderChange();
+}
+
+function onStudioAudioSliderChange() {
+  _applyStudioGainsLive();
+}
+
+function setTrimFromStudioVideo(which) {
+  const vid = document.getElementById('studio-edit-video');
+  if (!vid || Number.isNaN(vid.currentTime)) return;
+  const val = Number(vid.currentTime || 0).toFixed(1);
+  const inp = document.getElementById(which === 'start' ? 'ed-trim-start' : 'ed-trim-end');
+  if (inp) inp.value = val;
+}
+
+function setMusicCutFromStudioAudio(which) {
+  const aud = document.getElementById('studio-edit-audio');
+  if (!aud || Number.isNaN(aud.currentTime)) return;
+  const val = Number(aud.currentTime || 0).toFixed(1);
+  const inp = document.getElementById(which === 'start' ? 'ed-music-start' : 'ed-music-end');
+  if (inp) inp.value = val;
+}
+
+function _populateStudioControls(ed, musicVol) {
+  const v = ed || {};
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+
+  setVal('ed-aspect', v.aspect_ratio || '9:16');
+  setVal('ed-fit-mode', v.fit_mode || 'crop');
+  setVal('ed-rotation', String(v.rotation ?? 0));
+  setChk('ed-flip-h', v.flip_h);
+  setVal('ed-zoom', v.zoom ?? 1.0);
+  setVal('ed-pan-x', v.pan_x ?? 0);
+  setVal('ed-pan-y', v.pan_y ?? 0);
+  setVal('ed-trim-start', v.trim_start ?? 0);
+  setVal('ed-trim-end', v.trim_end ?? '');
+  setVal('ed-speed', Number(v.speed ?? 1.0).toFixed(2));
+  setVal('ed-color', v.color_preset || 'none');
+  setVal('ed-brightness', v.brightness ?? 0);
+  setVal('ed-contrast', v.contrast ?? 1.0);
+  setVal('ed-saturation', v.saturation ?? 1.0);
+  setChk('ed-sharpen', v.sharpen);
+  setChk('ed-vignette', v.vignette);
+  setChk('ed-fade-in', v.fade_in);
+  setChk('ed-fade-out', v.fade_out);
+  setVal('ed-overlay-text', v.overlay_text || '');
+  setVal('ed-overlay-pos', v.overlay_pos || 'top');
+  setVal('ed-overlay-style', v.overlay_style || 'shadow');
+  setVal('ed-overlay-size', v.overlay_size ?? 58);
+  setVal('ed-overlay-start', v.overlay_start ?? 0);
+  setVal('ed-overlay-end', v.overlay_end ?? '');
+  setVal('ed-voice-vol', v.voice_volume ?? 1.0);
+  setChk('ed-voice-eq', v.voice_eq === 'clean');
+  setVal('ed-music-vol', musicVol ?? 0.22);
+  setVal('ed-music-start', v.music_start ?? 0);
+  setVal('ed-music-end', v.music_end ?? '');
+  setVal('ed-music-fade', v.music_fade_out ?? 1.2);
+  onStudioControlPreview();
+  onStudioAudioSliderChange();
+}
+
+async function openEditEpisodeModal(epId, restoreOpts = null) {
+  const ep = state.episodes.find((x) => x.id === epId);
+  if (!ep) return;
+  document.getElementById('edit-ep-id').value = ep.id;
+  document.getElementById('edit-ep-modal-sub').textContent = `${ep.id} — ${ep.title}`;
+  document.getElementById('edit-ep-title').value = ep.title || '';
+  document.getElementById('edit-ep-topic').value = ep.topic || '';
+  document.getElementById('edit-ep-angle').value = ep.angle || '';
+  document.getElementById('edit-ep-duration').value = ep.target_duration || '45s';
+  document.getElementById('edit-ep-stage').value = ep.stage || 'Prompts Generated';
+
+  const initTab = restoreOpts?.tab || (ep.output_file ? 'studio' : 'meta');
+  const initSubtab = restoreOpts?.subtab || 'video';
+  state.activeModal = { type: 'edit-episode', epId: ep.id, tab: initTab, subtab: initSubtab };
+  saveUiState();
+
+  switchEditModalTab(initTab);
+  switchStudioSubTab(initSubtab);
+  document.getElementById('edit-episode-modal').classList.remove('hidden');
+  setStudioVideoLoader(true, 'Loading studio media...');
+
+  let sb = state.trackerStoryboards[epId];
+  if (!sb) {
+    try {
+      sb = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/storyboard`);
+      state.trackerStoryboards[epId] = sb;
+    } catch {
+      sb = {};
+    }
+  }
+  setStudioVideoLoader(false);
+
+  const vidEl = document.getElementById('studio-edit-video');
+  const vidEmpty = document.getElementById('studio-edit-video-empty');
+  const readout = document.getElementById('studio-video-time-readout');
+  const outRel = ep.output_file || sb?.output_file || null;
+  const outVer = state.renderVersions[epId] || ep.output_version || sb?.output_version || Date.now();
+  _studioAudioState.outRel = outRel;
+  _studioAudioState.outVer = outVer;
+  _studioAudioState.rawRel = sb?.raw_video_file || null;
+  _studioAudioState.rawVer = sb?.raw_video_version || outVer;
+  _bindStudioLiveMediaEvents();
+
+  if (vidEl && outRel) {
+    vidEl.removeAttribute('src');
+    _syncStudioVideoSourceForMode(initSubtab);
+    vidEl.classList.remove('hidden');
+    if (vidEmpty) vidEmpty.classList.add('hidden');
+    vidEl.ontimeupdate = () => {
+      if (readout) {
+        const dur = Number.isFinite(vidEl.duration) ? vidEl.duration.toFixed(1) : '?';
+        readout.textContent = `${vidEl.currentTime.toFixed(1)}s / ${dur}s`;
+      }
+    };
+  } else if (vidEl) {
+    vidEl.removeAttribute('src');
+    vidEl.classList.add('hidden');
+    if (vidEmpty) vidEmpty.classList.remove('hidden');
+  }
+
+  const audWrap = document.getElementById('studio-music-preview-wrap');
+  const audEl = document.getElementById('studio-edit-audio');
+  const mBadge = document.getElementById('studio-music-name');
+  if (sb?.music_file && audEl) {
+    const mVer = state.musicVersions[epId] || sb.music_version || Date.now();
+    audEl.src = `${resolveAssetUrl(sb.music_file)}?t=${encodeURIComponent(mVer)}`;
+    audWrap?.classList.remove('hidden');
+    if (mBadge) mBadge.textContent = sb.music_name || 'Attached Track';
+    _setStudioMusicControlsEnabled(true);
+  } else if (audEl) {
+    audEl.removeAttribute('src');
+    audWrap?.classList.add('hidden');
+    if (mBadge) mBadge.textContent = 'No BGM attached';
+    _setStudioMusicControlsEnabled(false);
+  }
+
+  const dlBtn = document.getElementById('studio-download-mp4-btn');
+  if (dlBtn) {
+    if (outRel) {
+      dlBtn.href = `${resolveAssetUrl(outRel)}?t=${encodeURIComponent(outVer)}`;
+      dlBtn.download = `${epId}_final.mp4`;
+      dlBtn.classList.remove('hidden');
+    } else {
+      dlBtn.classList.add('hidden');
+      dlBtn.removeAttribute('href');
+    }
+  }
+
+  const initEd = sb?.video_edits || ep.video_edits || {};
+  state.studioBakedZoom = outRel ? Number(initEd.zoom ?? 1.0) : 1.0;
+  state.studioBakedPanX = outRel ? Number(initEd.pan_x ?? 0) : 0;
+  state.studioBakedPanY = outRel ? Number(initEd.pan_y ?? 0) : 0;
+  state.studioBakedColor = outRel ? (initEd.color_preset || 'none') : 'none';
+  state.studioBakedRotation = outRel ? Number(initEd.rotation ?? 0) : 0;
+  state.studioBakedFlipH = outRel ? Boolean(initEd.flip_h) : false;
+  state.studioBakedBrightness = outRel ? Number(initEd.brightness ?? 0) : 0;
+  state.studioBakedContrast = outRel ? Number(initEd.contrast ?? 1.0) : 1.0;
+  state.studioBakedSaturation = outRel ? Number(initEd.saturation ?? 1.0) : 1.0;
+  state.studioBakedOverlayText = outRel ? (initEd.overlay_text || '') : '';
+  _populateStudioControls(initEd, sb?.music_volume ?? ep.music_volume ?? 0.22);
+}
+
+function closeEditEpisodeModal() {
+  const vidEl = document.getElementById('studio-edit-video');
+  const audEl = document.getElementById('studio-edit-audio');
+  if (vidEl) { try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch {} }
+  if (audEl) { try { audEl.pause(); audEl.removeAttribute('src'); audEl.load(); } catch {} }
+  setStudioVideoLoader(false);
+  document.getElementById('edit-episode-modal').classList.add('hidden');
+  state.activeModal = null;
+  saveUiState();
+}
+
+async function applyStudioVideoAudioEdits(closeAfter = true) {
+  const epId = document.getElementById('edit-ep-id').value;
+  if (!epId) return;
+  const trimStart = Number(document.getElementById('ed-trim-start').value || 0);
+  const trimEndVal = document.getElementById('ed-trim-end').value.trim();
+  const trimEnd = trimEndVal !== '' ? Number(trimEndVal) : null;
+  if (trimEnd !== null && trimEnd <= trimStart + 0.3) {
+    showToast('Video Cut End must be at least 0.3s after Video Cut Start.');
+    switchStudioSubTab('video');
     return;
   }
-  showToast('voice.md validated — Clean Markdown structure & tone rules verified');
+  const musicStart = Number(document.getElementById('ed-music-start').value || 0);
+  const musicEndVal = document.getElementById('ed-music-end').value.trim();
+  const musicEnd = musicEndVal !== '' ? Number(musicEndVal) : null;
+  if (musicEnd !== null && musicEnd <= musicStart + 0.3) {
+    showToast('Music Cut End must be at least 0.3s after Music Cut Start.');
+    switchStudioSubTab('audio');
+    return;
+  }
+  const payload = {
+    aspect_ratio: document.getElementById('ed-aspect')?.value || '9:16',
+    fit_mode: document.getElementById('ed-fit-mode')?.value || 'crop',
+    rotation: Number(document.getElementById('ed-rotation')?.value || 0),
+    flip_h: Boolean(document.getElementById('ed-flip-h')?.checked),
+    zoom: Number(document.getElementById('ed-zoom')?.value || 1.0),
+    pan_x: Number(document.getElementById('ed-pan-x')?.value || 0),
+    pan_y: Number(document.getElementById('ed-pan-y')?.value || 0),
+    trim_start: trimStart,
+    trim_end: trimEnd,
+    speed: Number(document.getElementById('ed-speed')?.value || 1.0),
+    color_preset: document.getElementById('ed-color')?.value || 'none',
+    brightness: Number(document.getElementById('ed-brightness')?.value || 0),
+    contrast: Number(document.getElementById('ed-contrast')?.value || 1.0),
+    saturation: Number(document.getElementById('ed-saturation')?.value || 1.0),
+    sharpen: Boolean(document.getElementById('ed-sharpen')?.checked),
+    vignette: Boolean(document.getElementById('ed-vignette')?.checked),
+    overlay_text: document.getElementById('ed-overlay-text')?.value.trim() || '',
+    overlay_pos: document.getElementById('ed-overlay-pos')?.value || 'top',
+    overlay_style: document.getElementById('ed-overlay-style')?.value || 'shadow',
+    overlay_size: Number(document.getElementById('ed-overlay-size')?.value || 58),
+    overlay_start: Number(document.getElementById('ed-overlay-start')?.value || 0),
+    overlay_end: (document.getElementById('ed-overlay-end')?.value.trim() ? Number(document.getElementById('ed-overlay-end').value.trim()) : null),
+    fade_in: Boolean(document.getElementById('ed-fade-in')?.checked),
+    fade_out: Boolean(document.getElementById('ed-fade-out')?.checked),
+    voice_volume: Number(document.getElementById('ed-voice-vol')?.value ?? 1.0),
+    voice_eq: document.getElementById('ed-voice-eq')?.checked ? 'clean' : 'none',
+    music_volume: Number(document.getElementById('ed-music-vol')?.value ?? 0.22),
+    music_start: musicStart,
+    music_end: musicEnd,
+    music_fade_out: Number(document.getElementById('ed-music-fade')?.value ?? 1.2)
+  };
+
+  const btn = document.getElementById('btn-apply-studio-edits');
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); btn.textContent = 'Rendering Edits...'; }
+  setStudioVideoLoader(true, 'Rendering video & audio edits...');
+  try {
+    releaseEpisodeMediaHandles(epId);
+    const vidEl = document.getElementById('studio-edit-video');
+    if (vidEl) { try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch {} }
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/edits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const newVer = res.output_version || Date.now();
+    state.renderVersions[epId] = newVer;
+    state.lastAssemblyResult[epId] = res;
+    const epObj = state.episodes.find((x) => x.id === epId);
+    if (epObj) {
+      epObj.music_volume = payload.music_volume;
+      epObj.video_edits = res.video_edits || payload;
+      epObj.output_version = newVer;
+      if (res.output_file) epObj.output_file = res.output_file;
+    }
+    if (state.trackerStoryboards[epId]) {
+      state.trackerStoryboards[epId].music_volume = payload.music_volume;
+      state.trackerStoryboards[epId].video_edits = res.video_edits || payload;
+      state.trackerStoryboards[epId].output_version = newVer;
+      if (res.output_file) state.trackerStoryboards[epId].output_file = res.output_file;
+    } else {
+      delete state.trackerStoryboards[epId];
+    }
+    state.expandedTrackerEpIds.add(epId);
+    state.toggledTrackerEpIds.add(epId);
+    if (closeAfter) {
+      closeEditEpisodeModal();
+    } else if (vidEl && res.output_file) {
+      state.studioBakedZoom = payload.zoom;
+      state.studioBakedPanX = payload.pan_x;
+      state.studioBakedPanY = payload.pan_y;
+      state.studioBakedColor = payload.color_preset;
+      state.studioBakedRotation = payload.rotation;
+      state.studioBakedFlipH = payload.flip_h;
+      state.studioBakedBrightness = payload.brightness;
+      state.studioBakedContrast = payload.contrast;
+      state.studioBakedSaturation = payload.saturation;
+      state.studioBakedOverlayText = payload.overlay_text;
+      _studioAudioState.outRel = res.output_file;
+      _studioAudioState.outVer = newVer;
+      vidEl.removeAttribute('src');
+      _syncStudioVideoSourceForMode(_studioAudioState.mode);
+      vidEl.style.transform = 'none';
+      vidEl.style.filter = 'none';
+      const dlBtn = document.getElementById('studio-download-mp4-btn');
+      if (dlBtn) {
+        dlBtn.href = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
+        dlBtn.classList.remove('hidden');
+      }
+    }
+    showToast(res.message || 'Video & audio edits applied!');
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(`Edit failed: ${err.message}`);
+  } finally {
+    setStudioVideoLoader(false);
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); btn.textContent = 'Apply Edits to Video →'; }
+  }
 }
 
-// ----------------- Initialization -----------------
-window.addEventListener('DOMContentLoaded', () => {
-  const portBadge = document.getElementById('header-port-badge');
-  if (portBadge) {
-    const p = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
-    portBadge.innerText = `Local Server: ${p}`;
+async function resetStudioVideoAudioEdits() {
+  const mVol = Number(document.getElementById('ed-music-vol')?.value ?? 0.22);
+  _populateStudioControls({
+    aspect_ratio: '9:16', fit_mode: 'crop', rotation: 0, flip_h: false,
+    zoom: 1.0, pan_x: 0, pan_y: 0, trim_start: 0, trim_end: null,
+    speed: 1.0, color_preset: 'none', brightness: 0, contrast: 1.0, saturation: 1.0,
+    sharpen: false, vignette: false,
+    overlay_text: '', overlay_pos: 'top', overlay_style: 'shadow', overlay_size: 58, overlay_start: 0, overlay_end: null,
+    fade_in: false, fade_out: false,
+    voice_volume: 1.0, voice_eq: 'none', music_start: 0, music_end: null, music_fade_out: 1.2
+  }, mVol);
+  await applyStudioVideoAudioEdits(false);
+}
+
+async function submitEditEpisode(e) {
+  e.preventDefault();
+  const epId = document.getElementById('edit-ep-id').value;
+  const payload = {
+    title: document.getElementById('edit-ep-title').value.trim(),
+    topic: document.getElementById('edit-ep-topic').value.trim(),
+    angle: document.getElementById('edit-ep-angle').value.trim(),
+    target_duration: document.getElementById('edit-ep-duration').value.trim() || '45s',
+    stage: document.getElementById('edit-ep-stage').value
+  };
+  try {
+    await apiJson(`/api/episodes/${encodeURIComponent(epId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    closeEditEpisodeModal();
+    showToast(`Updated ${epId}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function openPublishEpisodeModal(epId) {
+  const ep = state.episodes.find((x) => x.id === epId);
+  const existingRow = (state.publishLog || []).find((r) => r.episode_id === epId);
+  document.getElementById('publish-ep-id').value = epId;
+  document.getElementById('publish-ep-label').textContent = ep
+    ? `${ep.id} — ${ep.title}`
+    : (existingRow ? `${epId} — ${existingRow.title || ''}` : epId);
+
+  const platEl = document.getElementById('publish-platform-input');
+  const dateEl = document.getElementById('publish-date-input');
+  const urlEl = document.getElementById('publish-url-input');
+  const viewsEl = document.getElementById('publish-views-input');
+  const watchEl = document.getElementById('publish-watch-input');
+
+  if (platEl) platEl.value = existingRow?.platform || 'YouTube Shorts';
+  if (dateEl) dateEl.value = extractScheduleDateIso(existingRow?.date || ep?.scheduled_date) || getLocalTodayIso();
+  if (urlEl) urlEl.value = existingRow?.url || ep?.youtube_url || '';
+  if (viewsEl) viewsEl.value = existingRow?.views && existingRow.views !== '—' ? existingRow.views : '';
+  if (watchEl) watchEl.value = existingRow?.avg_view_pct && existingRow.avg_view_pct !== '—' ? existingRow.avg_view_pct : '';
+
+  document.getElementById('publish-episode-modal').classList.remove('hidden');
+  state.activeModal = { type: 'publish-episode', epId };
+  saveUiState();
+}
+
+function closePublishModal() {
+  document.getElementById('publish-episode-modal').classList.add('hidden');
+  state.activeModal = null;
+  saveUiState();
+}
+
+async function submitPublishEpisode(e) {
+  e.preventDefault();
+  const epId = document.getElementById('publish-ep-id').value;
+  const platform = document.getElementById('publish-platform-input')?.value || 'YouTube Shorts';
+  const date = document.getElementById('publish-date-input').value.trim();
+  const url = document.getElementById('publish-url-input').value.trim();
+  const views = document.getElementById('publish-views-input')?.value.trim() || '—';
+  const avg_view_pct = document.getElementById('publish-watch-input')?.value.trim() || '—';
+  try {
+    await apiJson('/api/publish-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ episode_id: epId, platform, url, date, views, avg_view_pct })
+    });
+    closePublishModal();
+    showToast(`Saved publish log for ${epId}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function deleteEpisodeById(epId) {
+  const ep = state.episodes.find((x) => x.id === epId);
+  const label = ep ? `${ep.id} (${ep.title})` : epId;
+  if (!confirm(`Delete ${label} and all of its prompts & local media files? This cannot be undone.`)) {
+    return;
+  }
+  try {
+    await apiJson(`/api/episodes/${encodeURIComponent(epId)}`, { method: 'DELETE' });
+    delete state.lastAssemblyResult[epId];
+    showToast(`Deleted ${epId}`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function openYoutubeUploadModal(epId) {
+  const ep = state.episodes.find((x) => x.id === epId);
+  if (!ep) return;
+  document.getElementById('yt-up-ep-id').value = epId;
+  document.getElementById('yt-upload-sub').textContent = `${ep.id} — ${ep.output_file || 'final_render.mp4'}`;
+  document.getElementById('yt-up-title').value = ep.title || ep.id;
+  const descParts = [ep.topic || '', ep.angle || '', ep.audio_cue ? `Audio: ${ep.audio_cue}` : '', '#Shorts'].filter(Boolean);
+  document.getElementById('yt-up-desc').value = descParts.join('\n\n');
+  const epTags = Array.isArray(ep.tags) ? ep.tags.join(', ') : (typeof ep.tags === 'string' ? ep.tags : '');
+  document.getElementById('yt-up-tags').value = epTags || 'Shorts, Viral, Trending, Storytelling';
+  document.getElementById('yt-up-privacy').value = ep.scheduled_date && extractScheduleDateIso(ep.scheduled_date) >= getLocalTodayIso() ? 'scheduled' : 'private';
+
+  const todayIso = getLocalTodayIso();
+  const schedDate = extractScheduleDateIso(ep.scheduled_date);
+  const initDate = schedDate && schedDate >= todayIso ? schedDate : todayIso;
+  const initTime = getNextValidFutureTime(initDate, extractScheduleTimeHHMM(ep.scheduled_date) || '18:00') || '23:59';
+  const dEl = document.getElementById('yt-up-date');
+  const tEl = document.getElementById('yt-up-time');
+  if (dEl) { dEl.min = todayIso; dEl.value = initDate; }
+  if (tEl) { tEl.value = initTime; }
+  onYtPrivacyChange();
+
+  const warnEl = document.getElementById('yt-upload-auth-warn');
+  const submitBtn = document.getElementById('btn-yt-upload-submit');
+  try {
+    const ytStatus = await apiJson('/api/youtube/status');
+    const isConn = Boolean(ytStatus.connected);
+    if (warnEl) warnEl.classList.toggle('hidden', isConn);
+    if (submitBtn) submitBtn.disabled = !isConn;
+    if (isConn && ytStatus.channel_title) {
+      document.getElementById('yt-upload-sub').textContent = `${ep.id} -> ${ytStatus.channel_title}`;
+    }
+  } catch {
+    if (warnEl) warnEl.classList.remove('hidden');
   }
 
-  const hash = window.location.hash.replace('#', '') || 'overview';
-  state.activeScreen = hash;
-  checkAuthSession();
-});
+  document.getElementById('youtube-upload-modal').classList.remove('hidden');
+  state.activeModal = { type: 'youtube-upload', epId };
+  saveUiState();
+}
 
-window.addEventListener('hashchange', () => {
-  const hash = window.location.hash.replace('#', '') || 'overview';
-  if (state.activeScreen !== hash) {
-    navigateTo(hash);
+function closeYoutubeUploadModal() {
+  document.getElementById('youtube-upload-modal').classList.add('hidden');
+  state.activeModal = null;
+  saveUiState();
+}
+
+function onYtPrivacyChange() {
+  const priv = document.getElementById('yt-up-privacy')?.value;
+  const row = document.getElementById('yt-up-schedule-row');
+  if (row) row.classList.toggle('hidden', priv !== 'scheduled');
+}
+
+async function submitYoutubeUpload(e) {
+  e.preventDefault();
+  const epId = document.getElementById('yt-up-ep-id').value;
+  const privacy = document.getElementById('yt-up-privacy').value;
+  let publishAtUtc = null;
+  if (privacy === 'scheduled') {
+    const dVal = document.getElementById('yt-up-date').value;
+    const tVal = document.getElementById('yt-up-time').value;
+    if (!isScheduleSlotInFuture(dVal, tVal)) {
+      showToast('Pick a future date & time for scheduled YouTube publishing.');
+      return;
+    }
+    publishAtUtc = new Date(`${dVal}T${tVal}:00`).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  const btn = document.getElementById('btn-yt-upload-submit');
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); btn.textContent = 'Uploading to YouTube...'; }
+  try {
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/youtube-upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: document.getElementById('yt-up-title').value.trim(),
+        description: document.getElementById('yt-up-desc').value,
+        tags: document.getElementById('yt-up-tags').value,
+        privacy_status: privacy,
+        publish_at_utc: publishAtUtc
+      })
+    });
+    closeYoutubeUploadModal();
+    showToast(res.message || `Uploaded ${epId} to YouTube!`);
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); btn.textContent = 'Upload MP4 to YouTube'; }
+  }
+}
+
+/* =========================================================
+   MODAL ESCAPE / BACKDROP HELPERS & BOOT
+   ========================================================= */
+
+function closeTopOpenModal(forceAll = false) {
+  const modalClosers = [
+    ['youtube-upload-modal', closeYoutubeUploadModal],
+    ['publish-episode-modal', closePublishModal],
+    ['adapt-trend-modal', closeAdaptTrendModal],
+    ['assign-date-modal', closeAssignDateModal],
+    ['bulk-upload-modal', closeBulkUploadModal],
+    ['create-episode-modal', closeCreateEpisodeModal],
+    ['upload-modal', closeUploadModal],
+    ['preview-modal', closePreviewModal],
+    ['edit-episode-modal', closeEditEpisodeModal],
+  ];
+  for (const [id, closeFn] of modalClosers) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) {
+      if (!forceAll && id === 'edit-episode-modal') {
+        const loader = document.getElementById('studio-video-loader');
+        if (loader && !loader.classList.contains('hidden')) return;
+      }
+      closeFn();
+      if (!forceAll) return;
+    }
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  initWelcomeExperience();
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeTopOpenModal(false);
+    }
+  });
+
+  document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        closeTopOpenModal(false);
+      }
+    });
+  });
+
+  try {
+    const saved = localStorage.getItem(SESSION_KEY);
+    if (saved) {
+      const user = JSON.parse(saved);
+      state.currentUser = user;
+      enterDashboard(user);
+    }
+  } catch {
+    localStorage.removeItem(SESSION_KEY);
   }
 });

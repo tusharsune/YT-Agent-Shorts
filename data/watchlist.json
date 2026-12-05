@@ -1,0 +1,14 @@
+{
+  "region": "IN",
+  "min_multiple": 2.0,
+  "alert_min_multiple": 2.5,
+  "auto_scan_hours": 0,
+  "email_alerts": true,
+  "channels": [],
+  "queries": [
+    "trending shorts remix song",
+    "viral meme edit shorts",
+    "trending indian shorts",
+    "viral storytelling shorts"
+  ]
+}

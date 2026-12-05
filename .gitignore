@@ -4,6 +4,8 @@
 .env.production
 .env.development
 *.env
+client_secrets.json
+data/youtube_token.json
 
 # Python
 __pycache__/
@@ -45,8 +47,12 @@ venv.bak/
 Thumbs.db
 
 # Media outputs and caches
+episodes/
 output/
 temp/
+pegboard-react/node_modules/
+.pytest_cache/
+*.log
 *.mp4
 *.mp3
 *.wav

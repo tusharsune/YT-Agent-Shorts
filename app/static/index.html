@@ -3,388 +3,939 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pegboard — Cube Shorts Lab</title>
-  <meta name="description" content="Production pipeline, prompt queue, script studio, episode tracker, asset library, and release calendar dashboard for Cube Shorts Lab." />
-  
-  <!-- Google Fonts: Outfit & Plus Jakarta Sans -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet" />
-
-  <!-- Tailwind CSS via CDN with Prototype's exact Design System -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>YT Shorts — Video &amp; Shorts Studio</title>
+  <meta name="description" content="Find viral videos, write scripts with Gemini AI, upload media files, build videos, and upload straight to YouTube." />
+  <meta name="theme-color" content="#1B2E28" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/static/icon.svg" />
   <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            'surface': '#e8fef5',
-            'surface-container-lowest': '#ffffff',
-            'surface-container-low': '#e2f9ef',
-            'surface-container': '#ddf3e9',
-            'surface-container-high': '#d7ede4',
-            'surface-container-highest': '#d1e7de',
-            'on-surface': '#0c1f19',
-            'on-surface-variant': '#3c4947',
-            'primary': '#006a60',
-            'primary-container': '#1fb6a6',
-            'on-primary': '#ffffff',
-            'on-primary-container': '#00413a',
-            'primary-fixed': '#75f7e6',
-            'secondary': '#b42809',
-            'secondary-container': '#ff5d3b',
-            'on-secondary': '#ffffff',
-            'on-secondary-container': '#5c0c00',
-            'tertiary': '#795900',
-            'tertiary-container': '#cf9a06',
-            'tertiary-fixed': '#ffdea0',
-            'on-tertiary-container': '#4b3600',
-            'outline': '#6c7a77',
-            'outline-variant': '#bbcac6',
-            'error': '#ba1a1a',
-            'error-container': '#ffdad6',
-          },
-          fontFamily: {
-            'display': ['Outfit', 'sans-serif'],
-            'body': ['"Plus Jakarta Sans"', 'sans-serif'],
-          },
-          spacing: {
-            'space-xs': '0.25rem',
-            'space-sm': '0.5rem',
-            'space-md': '1rem',
-            'space-lg': '1.5rem',
-            'space-xl': '2rem',
-            'margin-desktop': '2rem',
-            'gutter-desktop': '1.25rem',
-          },
-          fontSize: {
-            'display-hero': ['2rem', { lineHeight: '2.25rem', fontWeight: '800' }],
-            'headline-lg': ['1.5rem', { lineHeight: '1.75rem', fontWeight: '700' }],
-            'headline-md': ['1.25rem', { lineHeight: '1.5rem', fontWeight: '700' }],
-            'headline-sm': ['1rem', { lineHeight: '1.25rem', fontWeight: '600' }],
-            'body-md': ['0.875rem', { lineHeight: '1.25rem' }],
-            'body-sm': ['0.75rem', { lineHeight: '1rem' }],
-            'label-md': ['0.8125rem', { lineHeight: '1.125rem', fontWeight: '600' }],
-            'label-sm': ['0.6875rem', { lineHeight: '0.875rem', fontWeight: '500' }],
-            'metric-num': ['1.5rem', { lineHeight: '1.75rem', fontWeight: '800' }],
-          }
-        }
-      }
-    }
+    (function () {
+      var d = document.documentElement;
+      if (sessionStorage.getItem('pegboard-welcome')) d.classList.add('seen');
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) d.classList.add('motion');
+    })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css" />
 </head>
-<body class="bg-surface font-body text-body-md text-on-surface antialiased min-h-screen">
+<body>
 
-  <!-- ================= AUTHENTICATION PORTAL (Creator Login) ================= -->
-  <div id="auth-portal" class="min-h-screen w-full flex items-center justify-center p-4 sm:p-6 bg-surface">
-    <div class="w-full max-w-md bg-surface-container-lowest border-2 border-on-surface rounded-xl p-6 sm:p-8 retro-card flex flex-col gap-5">
-      
-      <!-- Brand Header -->
-      <div class="flex items-center justify-between border-b border-outline-variant pb-4">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-full bg-primary-container flex items-center justify-center font-bold text-on-primary-container text-lg border border-on-surface">
-            P
-          </div>
-          <div class="flex flex-col">
-            <h1 class="font-headline-sm text-lg font-bold text-on-surface leading-tight">Pegboard</h1>
-            <span class="text-xs text-on-surface-variant font-medium">Cube Shorts Lab • Creator Studio</span>
+  <!-- ================= 24-HOLE PEGBOARD PRELOADER ================= -->
+  <div id="preloader" aria-hidden="true">
+    <div class="pl-board">
+      <div class="pl-grid" id="plGrid"></div>
+    </div>
+    <div class="pl-count">
+      <span id="plNum">0</span><span class="pl-pct">%</span>
+    </div>
+    <p class="pl-label">Warming up YT Shorts</p>
+    <p class="pl-skip">Press Enter to skip</p>
+  </div>
+
+  <!-- ================= WELCOME + SECRET VAULT LOGIN ================= -->
+  <div id="auth-portal">
+    <canvas id="holes" aria-hidden="true"></canvas>
+
+    <div class="welcome-page">
+      <header class="welcome-top">
+        <a class="brand" href="#auth" onclick="return false;" style="padding:0;">
+          <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="25" height="25" rx="4" fill="#FFFFFF" stroke="currentColor" stroke-width="2" />
+            <circle cx="8" cy="8" r="1.5" />
+            <circle cx="14" cy="8" r="1.5" />
+            <circle cx="20" cy="8" r="1.5" />
+            <circle cx="8" cy="14" r="1.5" />
+            <circle class="peg" cx="14" cy="14" r="2.6" />
+            <circle cx="20" cy="14" r="1.5" />
+            <circle cx="8" cy="20" r="1.5" />
+            <circle cx="14" cy="20" r="1.5" />
+            <circle cx="20" cy="20" r="1.5" />
+          </svg>
+          <span class="brand-name">YT Shorts</span>
+        </a>
+        <span class="vault-badge"><i></i> Local Automation Studio</span>
+      </header>
+
+      <section class="welcome-hero" aria-label="Studio entrance">
+        <div class="welcome-copy">
+          <h1>
+            <span class="w" style="--i:0"><span>Every</span></span>
+            <span class="w" style="--i:1"><span>prompt</span></span>
+            <span class="w" style="--i:2"><span>has</span></span>
+            <span class="w" style="--i:3"><span>a</span></span>
+            <span class="w" style="--i:4"><span>place.</span></span>
+          </h1>
+          <p class="welcome-lede">
+            Scripts, scene prompts, voice stems, and final cuts — arranged cleanly on one tactile studio board wired directly to your local workspace.
+          </p>
+
+          <div class="vault-card">
+            <div class="vault-card-head">
+              <div>
+                <h2 style="font-size:1rem;">Creator Vault</h2>
+                <span style="font-size:0.78rem; color:var(--ink-muted);">YT Shorts • Private Studio</span>
+              </div>
+              <span class="vault-badge"><i></i> Locked</span>
+            </div>
+
+            <form id="creator-login-form" onsubmit="handleCreatorLogin(event)" style="display:flex; flex-direction:column; gap:12px;">
+              <div class="field">
+                <label for="auth-input-username">Secret Username</label>
+                <input type="text" id="auth-input-username" required placeholder="Enter studio username" autocomplete="username" />
+              </div>
+
+              <div class="field">
+                <label for="auth-input-password">Passcode</label>
+                <div class="vault-pass-wrap">
+                  <input type="password" id="auth-input-password" required placeholder="••••••" autocomplete="current-password" />
+                  <button type="button" class="vault-eye" onclick="togglePasswordVisibility()" aria-label="Toggle passcode visibility">
+                    <svg id="pass-visibility-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="auth-error-banner" class="vault-err hidden" role="alert">
+                <span id="auth-error-text">Invalid credentials.</span>
+              </div>
+
+              <button type="submit" id="auth-btn-login" class="btn btn-primary" style="width:100%; padding:10px 16px;">
+                Unlock Studio
+              </button>
+            </form>
           </div>
         </div>
-        <span class="text-xs font-semibold bg-primary-container/20 text-on-primary-container px-2 py-1 rounded border border-outline-variant font-mono">Private</span>
-      </div>
 
-      <!-- Single Creator Login Form -->
-      <form id="creator-login-form" onsubmit="handleCreatorLogin(event)" class="flex flex-col gap-4">
-        <div class="flex flex-col gap-1">
-          <label class="text-xs font-semibold text-on-surface">Username:</label>
-          <input type="text" id="auth-input-username" required placeholder="Tushar" autocomplete="username" class="w-full bg-surface-container-low border border-outline-variant rounded p-2.5 text-sm text-on-surface focus:outline-none focus:border-primary transition-colors" />
-        </div>
+        <!-- 3D Perspective Pegboard Stage -->
+        <div class="stage" id="welcome-stage" aria-hidden="true">
+          <div class="rig" id="welcome-rig">
+            <div class="surf s-queue" style="--z:0px; --i:0;">
+              <div class="s-head">
+                <strong>Prompt queue</strong>
+                <span>Episode &amp; scene grouped</span>
+              </div>
+              <div class="s-rows">
+                <div class="r done">
+                  <span class="h on"></span>
+                  <b>Step 1</b>
+                  <span>Image</span>
+                  <em>Expected: ep_id_s1_img.png · Fulfilled</em>
+                </div>
+                <div class="r">
+                  <span class="h"></span>
+                  <b>Step 2</b>
+                  <span>Video</span>
+                  <em>Expected: ep_id_s1_video.mp4 · Pending</em>
+                </div>
+                <div class="r">
+                  <span class="h"></span>
+                  <b>Step 3</b>
+                  <span>Voice</span>
+                  <em>Expected: ep_id_s1_voice.wav · Pending</em>
+                </div>
+              </div>
+            </div>
 
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center justify-between">
-            <label class="text-xs font-semibold text-on-surface">Password:</label>
-            <button type="button" onclick="revealPasswordHint()" class="text-xs text-primary hover:underline font-medium">Forgot password?</button>
+            <div class="surf s-strip" style="--z:36px; --i:1;">
+              <div class="s-head">
+                <strong>Episode tracker</strong>
+                <span>6 pipeline stages</span>
+              </div>
+              <ul class="mini">
+                <li class="d"></li>
+                <li class="d"></li>
+                <li class="d"></li>
+                <li class="c"></li>
+                <li></li>
+                <li></li>
+              </ul>
+              <p class="mini-label">Concept → Script → Prompts → Media → Assembly → Scheduled</p>
+            </div>
+
+            <div class="surf s-cal" style="--z:72px; --i:2;">
+              <span class="k">Weekly cadence</span>
+              <span class="big">Mon · Wed · Fri</span>
+              <span class="chip">18:00 UTC target slot</span>
+            </div>
           </div>
-          <div class="relative">
-            <input type="password" id="auth-input-password" required placeholder="••••••••••••" autocomplete="current-password" class="w-full bg-surface-container-low border border-outline-variant rounded p-2.5 pr-10 text-sm text-on-surface focus:outline-none focus:border-primary transition-colors" />
-            <button type="button" onclick="togglePasswordVisibility()" class="absolute right-2.5 top-2.5 text-on-surface-variant hover:text-on-surface">
-              <span id="pass-visibility-icon" class="material-symbols-outlined text-[18px]">visibility</span>
-            </button>
-          </div>
         </div>
-
-        <!-- Password Hint Banner (Revealed when clicked) -->
-        <div id="auth-hint-banner" class="hidden bg-tertiary-fixed/30 border border-tertiary rounded p-3 text-xs text-on-tertiary-container flex items-start gap-2.5">
-          <span class="material-symbols-outlined text-[18px] text-tertiary flex-shrink-0 mt-0.5">key</span>
-          <div class="flex flex-col gap-0.5">
-            <span class="font-bold text-on-surface">Password Hint:</span>
-            <span class="font-mono text-xs bg-surface-container-lowest px-1.5 py-0.5 rounded border border-outline-variant inline-block w-fit text-primary font-bold">ar.. is in the pass</span>
-            <span class="text-[11px] text-on-surface-variant mt-0.5">Think: your name prefix + dots + birthday/date code</span>
-          </div>
-        </div>
-
-        <button type="submit" id="auth-btn-login" class="w-full bg-secondary-container text-on-primary font-bold text-sm py-2.5 rounded border border-on-surface retro-btn flex items-center justify-center gap-2 mt-1">
-          <span class="material-symbols-outlined text-[18px]">lock_open</span>
-          <span>Enter Studio</span>
-        </button>
-      </form>
-
-      <div class="pt-2 border-t border-outline-variant flex items-center justify-between text-[11px] text-on-surface-variant">
-        <span>Zero Paid API Costs</span>
-        <span class="font-mono">Creator ID: Tushar</span>
-      </div>
-
+      </section>
     </div>
   </div>
 
-  <!-- ================= DASHBOARD ROOT (Protected) ================= -->
-  <div id="dashboard-root" class="hidden min-h-screen flex flex-col">
+  <!-- Pegboard Ripple Transition Overlay -->
+  <div id="handoff" class="handoff" aria-hidden="true"></div>
 
-    <!-- Mobile Header Bar (< md) -->
-    <div class="md:hidden h-14 bg-surface-container-lowest border-b border-outline-variant px-4 flex items-center justify-between sticky top-0 z-50">
-      <div class="flex items-center gap-2">
-        <button onclick="toggleMobileNav()" class="p-1 rounded text-on-surface hover:bg-surface-container">
-          <span class="material-symbols-outlined text-[24px]">menu</span>
-        </button>
-        <span class="font-headline-sm text-base font-bold text-on-surface">Pegboard</span>
-      </div>
-      <button onclick="openCreateEpisodeModal()" class="bg-secondary-container text-on-primary text-xs font-bold px-3 py-1 rounded border border-on-surface retro-btn">
-        + Short
-      </button>
+  <!-- ================= PROTECTED STUDIO WORKSPACE ================= -->
+  <div id="dashboard-root" class="hidden">
+    <div id="global-loader-bar" class="global-loader-bar hidden" aria-hidden="true"></div>
+    <div id="global-loader-pill" class="global-loader-pill hidden" role="status" aria-live="polite">
+      <span class="ui-spinner"></span>
+      <span id="global-loader-text">Loading...</span>
     </div>
 
-    <!-- Left Navigation Rail (Desktop fixed, Mobile drawer) -->
-    <aside id="main-sidebar" class="fixed left-0 top-0 h-full w-60 bg-surface-container-lowest border-r border-outline-variant z-50 flex flex-col justify-between select-none transform -translate-x-full md:translate-x-0 transition-transform duration-200">
-      <div class="flex flex-col">
-        <!-- App Brand -->
-        <div class="h-16 px-space-md border-b border-outline-variant flex items-center justify-between bg-surface-container-lowest">
-          <div class="flex items-center gap-space-sm">
-            <div class="w-8 h-8 rounded-full bg-primary-container flex items-center justify-center font-bold text-on-primary-container border border-outline-variant">
-              P
-            </div>
-            <div class="flex flex-col">
-              <span class="font-headline-sm text-[16px] font-bold text-on-surface leading-none">Pegboard</span>
-              <span class="text-[11px] text-on-surface-variant font-medium leading-none mt-1">Cube Shorts Lab</span>
-            </div>
-          </div>
-          <button onclick="toggleMobileNav()" class="md:hidden text-on-surface-variant">
-            <span class="material-symbols-outlined text-[20px]">close</span>
-          </button>
-        </div>
+    <!-- Mobile Top Bar -->
+    <div class="mob-bar">
+      <button type="button" class="btn btn-small" onclick="toggleMobileNav()" aria-label="Open navigation">Menu</button>
+      <span class="brand-name" style="font-size:1.05rem;">YT Shorts</span>
+      <button type="button" class="btn btn-primary btn-small" onclick="openCreateEpisodeModal()">+ New Short</button>
+    </div>
 
-        <!-- Nav Items -->
-        <nav aria-label="Primary navigation" class="flex flex-col py-space-sm">
-          <a href="#overview" data-nav-id="overview" onclick="navigateTo('overview'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm transition-colors border-l-4 border-primary-container text-on-surface font-bold bg-surface-container-low">
-            <span class="material-symbols-outlined text-outline">dashboard</span>
-            <span>Overview</span>
+    <div id="mobile-nav-backdrop" onclick="closeMobileNav()" class="hidden" style="position:fixed; inset:0; background:rgba(27,46,40,0.35); z-index:55;"></div>
+
+    <div class="shell">
+      <aside id="main-sidebar" class="rail" aria-label="Primary studio navigation">
+        <a class="brand" href="#overview" onclick="navigateTo('overview'); closeMobileNav(); return false;">
+          <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="25" height="25" rx="4" fill="#FFFFFF" stroke="currentColor" stroke-width="2" />
+            <circle cx="8" cy="8" r="1.5" />
+            <circle cx="14" cy="8" r="1.5" />
+            <circle cx="20" cy="8" r="1.5" />
+            <circle cx="8" cy="14" r="1.5" />
+            <circle class="peg" cx="14" cy="14" r="2.6" />
+            <circle cx="20" cy="14" r="1.5" />
+            <circle cx="8" cy="20" r="1.5" />
+            <circle cx="14" cy="20" r="1.5" />
+            <circle cx="20" cy="20" r="1.5" />
+          </svg>
+          <div>
+            <div class="brand-name">YT Shorts</div>
+            <div style="font-size:0.74rem; color:var(--ink-muted);">Viral Shorts Studio</div>
+          </div>
+        </a>
+
+        <nav class="nav" aria-label="Workspace sections">
+          <a href="#overview" data-nav-id="overview" onclick="navigateTo('overview'); closeMobileNav(); return false;" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1" /><rect x="13" y="3" width="8" height="5" rx="1" /><rect x="13" y="10" width="8" height="11" rx="1" /><rect x="3" y="13" width="8" height="8" rx="1" /></svg>
+            <span>Home</span>
           </a>
-          <a href="#prompt-queue" data-nav-id="prompt-queue" onclick="navigateTo('prompt-queue'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">terminal</span>
-            <span>Prompt Queue</span>
+          <a href="#trend-radar" data-nav-id="trend-radar" onclick="navigateTo('trend-radar'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8" /><path d="M14 7h7v7" /></svg>
+            <span>Trending Ideas</span>
+            <span id="nav-badge-trends" class="count teal" hidden>0</span>
           </a>
-          <a href="#episode-tracker" data-nav-id="episode-tracker" onclick="navigateTo('episode-tracker'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">video_library</span>
-            <span>Episode Tracker</span>
+          <a href="#script-viewer" data-nav-id="script-viewer" onclick="navigateTo('script-viewer'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l4 4v12H5Z" /><path d="M16 4v4h4M9 12h7M9 16h5" /></svg>
+            <span>Scripts &amp; AI</span>
           </a>
-          <a href="#history-and-library" data-nav-id="history-and-library" onclick="navigateTo('history-and-library'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">folder_open</span>
-            <span>History & Library</span>
+          <a href="#prompt-queue" data-nav-id="prompt-queue" onclick="navigateTo('prompt-queue'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2" /><path d="M10 7h10" /><circle cx="6" cy="12" r="2" /><path d="M10 12h10" /><circle cx="6" cy="17" r="2" /><path d="M10 17h10" /></svg>
+            <span>Prompts &amp; Files</span>
+            <span id="nav-badge-prompts" class="count" hidden>0</span>
           </a>
-          <a href="#script-viewer" data-nav-id="script-viewer" onclick="navigateTo('script-viewer'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">description</span>
-            <span>Script Studio</span>
+          <a href="#episode-tracker" data-nav-id="episode-tracker" onclick="navigateTo('episode-tracker'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1" /><path d="M8 5v14M16 5v14" /></svg>
+            <span>My Videos</span>
+            <span id="nav-badge-episodes" class="count teal" hidden>0</span>
           </a>
-          <a href="#calendar" data-nav-id="calendar" onclick="navigateTo('calendar'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">calendar_today</span>
-            <span>Calendar</span>
+          <a href="#calendar" data-nav-id="calendar" onclick="navigateTo('calendar'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="1" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>
+            <span>Schedule</span>
           </a>
-          <a href="#publish-log" data-nav-id="publish-log" onclick="navigateTo('publish-log'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">publish</span>
-            <span>Publish Log</span>
+          <a href="#publish-log" data-nav-id="publish-log" onclick="navigateTo('publish-log'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17v3h14v-3" /><path d="M12 4v11M8 8l4-4 4 4" /></svg>
+            <span>Published</span>
           </a>
-          <a href="#settings" data-nav-id="settings" onclick="navigateTo('settings'); closeMobileNav(); return false;" class="flex items-center gap-space-sm px-space-md py-space-sm text-on-surface-variant font-label-md transition-colors hover:text-on-surface hover:bg-surface-container-lowest border-l-4 border-transparent">
-            <span class="material-symbols-outlined text-outline">tune</span>
+          <a href="#settings" data-nav-id="settings" onclick="navigateTo('settings'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16" /><circle cx="9" cy="7" r="2.2" /><circle cx="15" cy="17" r="2.2" /></svg>
             <span>Settings</span>
           </a>
         </nav>
-      </div>
 
-      <!-- User Profile & Logout Bottom Footer -->
-      <div class="p-space-md border-t border-outline-variant bg-surface-container-lowest flex flex-col gap-space-sm">
-        <div class="flex items-center justify-between p-space-xs px-space-sm border border-outline-variant rounded bg-surface-container-low">
-          <div class="flex items-center gap-space-xs">
-            <span class="w-2 h-2 rounded-full bg-primary-container inline-block"></span>
-            <span class="text-[11px] text-on-surface font-semibold">Pipeline: Active</span>
-          </div>
-          <span class="text-[11px] text-on-surface-variant">v1.2</span>
+        <div class="rail-actions">
+          <button type="button" class="btn btn-primary" onclick="openCreateEpisodeModal(); closeMobileNav();" style="width:100%;">+ New Video / Short</button>
+          <button type="button" class="btn" onclick="openBulkUploadModal(); closeMobileNav();" style="width:100%;">Upload Files</button>
         </div>
-        <div class="flex items-center justify-between">
-          <div class="flex flex-col truncate pr-2">
-            <span id="sidebar-user-name" class="text-[12px] font-bold text-on-surface truncate">Tushar</span>
-            <span id="sidebar-user-email" class="text-[10px] text-on-surface-variant truncate">@tushar • Creator</span>
-          </div>
-          <button onclick="handleSignOut()" title="Sign Out" class="p-1 rounded text-on-surface-variant hover:text-secondary hover:bg-surface-container transition-colors">
-            <span class="material-symbols-outlined text-[18px]">logout</span>
-          </button>
-        </div>
-      </div>
-    </aside>
 
-    <!-- Main Content Area -->
-    <div class="md:pl-60 min-h-screen flex flex-col flex-1">
-      <!-- Fixed Header (Desktop) -->
-      <header class="hidden md:flex fixed top-0 left-60 right-0 h-16 bg-surface-container-lowest border-b border-outline-variant z-40 items-center justify-between px-margin-desktop">
-        <div class="flex items-center gap-space-md">
-          <div class="flex items-center gap-space-xs text-body-sm text-on-surface-variant">
-            <span>Pegboard</span>
-            <span>/</span>
-            <span id="header-breadcrumb" class="text-on-surface font-bold">Workbench</span>
+        <div class="rail-user">
+          <div class="rail-user-info">
+            <strong id="sidebar-user-name">Money</strong>
+            <span id="sidebar-user-email">Executive Producer</span>
           </div>
+          <button type="button" class="btn btn-small" onclick="handleSignOut()" title="Lock Studio">Lock</button>
         </div>
-        <div class="flex items-center gap-space-md">
-          <div class="flex items-center gap-space-xs bg-surface-container-low px-space-sm py-1 rounded border border-outline-variant">
-            <span class="w-2 h-2 rounded-full bg-primary-container inline-block"></span>
-            <span id="header-port-badge" class="text-[11px] text-on-surface font-semibold">Local Server</span>
-          </div>
-          <button onclick="openCreateEpisodeModal()" class="bg-secondary-container text-on-primary font-bold text-[13px] px-space-md py-1 rounded border border-on-surface retro-btn flex items-center gap-1">
-            <span class="material-symbols-outlined text-[16px]">add</span>
-            <span>New Short</span>
-          </button>
-        </div>
-      </header>
+      </aside>
 
-      <!-- Dynamic Viewport -->
-      <main id="screen-content" class="md:pt-16 pb-space-xl flex-1 flex flex-col w-full">
-        <!-- Content injected dynamically by app.js -->
+      <main id="screen-content" class="view" tabindex="-1">
+        <!-- Dynamic route views rendered by app.js -->
       </main>
     </div>
   </div>
 
-  <!-- Toast Notification Container -->
-  <div id="toast-container" class="fixed bottom-6 right-6 z-50 transition-all duration-300 opacity-0 translate-y-4 pointer-events-none">
-    <div class="bg-surface-container-lowest text-on-surface border-2 border-on-surface rounded p-space-md retro-card flex items-center gap-space-sm max-w-md">
-      <span class="material-symbols-outlined text-primary text-[22px]">check_circle</span>
-      <span id="toast-text" class="text-body-sm font-semibold">Notification message</span>
-    </div>
-  </div>
+  <!-- Toast Notifications -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
   <!-- Upload Fulfilled Media Modal -->
-  <div id="upload-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-space-md">
-    <div class="bg-surface-container-lowest border-2 border-on-surface rounded-lg p-space-lg w-full max-w-lg retro-card flex flex-col gap-space-md">
-      <div class="flex items-center justify-between pb-space-xs border-b border-outline-variant">
-        <span class="font-headline-sm text-headline-sm text-on-surface">Upload Fulfilled Media</span>
-        <button onclick="closeUploadModal()" class="text-on-surface-variant hover:text-on-surface">
-          <span class="material-symbols-outlined">close</span>
-        </button>
+  <div id="upload-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+      <div class="modal-head">
+        <h2 id="upload-modal-title" style="font-size:1.15rem;">Upload Media File</h2>
+        <button type="button" class="btn btn-small" onclick="closeUploadModal()">Close</button>
       </div>
-      <p id="modal-ep-title" class="text-body-sm font-semibold text-primary">Episode Title • Scene</p>
-      <form id="upload-form" onsubmit="submitFulfillForm(event)" class="flex flex-col gap-space-md">
+      <p id="modal-ep-title" style="font-weight:700; font-size:0.92rem;">Episode • Scene</p>
+      <div id="modal-expected-filename-row" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); font-size:0.82rem;">
+        <span style="color:var(--ink-muted);">Recommended file name:</span>
+        <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <code id="modal-expected-filename" style="font-weight:700;"></code>
+          <span id="modal-expected-format" class="fmt-pill hidden"></span>
+          <button type="button" id="modal-expected-copy-btn" class="link-btn" onclick="copyText(this.dataset.copy || '', 'File name')">Copy name</button>
+        </span>
+      </div>
+      <form id="upload-form" onsubmit="submitFulfillForm(event)" style="display:flex; flex-direction:column; gap:14px;">
         <input type="hidden" id="modal-prompt-id" />
-        <div class="flex flex-col gap-1">
-          <label class="text-label-sm font-semibold text-on-surface">Select Generated Media (Video MP4, Audio WAV/MP3, or Image PNG):</label>
-          <input type="file" id="modal-file-input" required class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm" />
+        <div class="field">
+          <label for="modal-file-input">Choose Image, Video, or Voice File</label>
+          <input type="file" id="modal-file-input" required />
+          <span class="hint">Saved straight into this episode folder and marked Done.</span>
         </div>
-        <p class="text-[11px] text-on-surface-variant">The file will be automatically stored inside this episode's isolated <code class="bg-surface-container px-1 py-0.5 rounded font-mono">media/</code> folder and marked fulfilled.</p>
-        <div class="flex justify-end gap-space-sm pt-space-xs border-t border-outline-variant">
-          <button type="button" onclick="closeUploadModal()" class="px-space-md py-1 border border-outline-variant rounded text-on-surface hover:bg-surface-container">Cancel</button>
-          <button type="submit" class="bg-secondary-container text-on-primary font-bold px-space-lg py-1 rounded border border-on-surface retro-btn">Upload & Fulfill</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Create New Short Episode Modal -->
-  <div id="create-episode-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-space-md">
-    <div class="bg-surface-container-lowest border-2 border-on-surface rounded-lg p-space-lg w-full max-w-lg retro-card flex flex-col gap-space-md">
-      <div class="flex items-center justify-between pb-space-xs border-b border-outline-variant">
-        <span class="font-headline-sm text-headline-sm text-on-surface">Initialize New Short Episode</span>
-        <button onclick="closeCreateEpisodeModal()" class="text-on-surface-variant hover:text-on-surface">
-          <span class="material-symbols-outlined">close</span>
-        </button>
-      </div>
-      <form id="create-episode-form" onsubmit="submitCreateEpisode(event)" class="flex flex-col gap-space-sm">
-        <div class="flex flex-col gap-1">
-          <label class="text-label-sm font-semibold text-on-surface">Episode Title / Concept:</label>
-          <input type="text" id="new-ep-title" required placeholder="e.g. Center slice permutation trick" class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm" />
-        </div>
-        <div class="flex flex-col gap-1">
-          <label class="text-label-sm font-semibold text-on-surface">Topic / Premise:</label>
-          <input type="text" id="new-ep-topic" required placeholder="e.g. The hidden beauty of the M-slice moves" class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm" />
-        </div>
-        <div class="flex flex-col gap-1">
-          <label class="text-label-sm font-semibold text-on-surface">Angle (Unique emotional hook):</label>
-          <input type="text" id="new-ep-angle" required placeholder="e.g. Why the simplest looking moves feel like poetry" class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm" />
-        </div>
-        <div class="flex flex-col gap-1">
-          <label class="text-label-sm font-semibold text-on-surface">Target Duration:</label>
-          <input type="text" id="new-ep-duration" value="45s" class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm" />
-        </div>
-        <div class="flex justify-end gap-space-sm pt-space-sm border-t border-outline-variant">
-          <button type="button" onclick="closeCreateEpisodeModal()" class="px-space-md py-1 border border-outline-variant rounded text-on-surface hover:bg-surface-container">Cancel</button>
-          <button type="submit" class="bg-secondary-container text-on-primary font-bold px-space-lg py-1 rounded border border-on-surface retro-btn">Create Episode</button>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closeUploadModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Upload File</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- /yt-ideate Generator Modal -->
-  <div id="ideate-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-space-md">
-    <div class="bg-surface-container-lowest border-2 border-on-surface rounded-lg p-space-lg w-full max-w-xl retro-card flex flex-col gap-space-md">
-      <div class="flex items-center justify-between pb-space-xs border-b border-outline-variant">
-        <span class="font-headline-sm text-headline-sm text-on-surface">Run /yt-ideate Skill</span>
-        <button onclick="closeIdeateModal()" class="text-on-surface-variant hover:text-on-surface">
-          <span class="material-symbols-outlined">close</span>
-        </button>
+  <!-- Create New Video / Short Modal -->
+  <div id="create-episode-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
+      <div class="modal-head">
+        <h2 id="create-modal-title" style="font-size:1.15rem;">Start New Video or Short</h2>
+        <button type="button" class="btn btn-small" onclick="closeCreateEpisodeModal()">Close</button>
       </div>
-      <p class="text-body-sm text-on-surface-variant">Generates a finished, ready-to-script video idea tailored to <code class="bg-surface-container px-1 py-0.5 rounded text-primary font-bold">voice.md</code>.</p>
-      
-      <div class="flex flex-col gap-space-xs">
-        <label class="text-label-sm font-semibold text-on-surface">Seed Thought (Optional for Mode B):</label>
-        <input type="text" id="ideate-seed-input" placeholder="e.g. What if I try solving with oven mitts? or leave blank for Mode A" class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm" />
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); font-size:0.82rem;">
+        <span style="color:var(--ink-muted);">Want a quick idea? Tap Suggest Idea or type your own below.</span>
+        <button type="button" class="btn btn-small" onclick="autoFillNewEpisodeIdea()">Suggest Idea</button>
       </div>
-
-      <div class="flex gap-space-sm">
-        <button type="button" onclick="runIdeateSkill('A')" class="flex-1 bg-surface-container-lowest text-on-surface font-bold py-space-sm rounded border border-on-surface retro-btn">
-          Mode A (Autonomous Scan)
-        </button>
-        <button type="button" onclick="runIdeateSkill('B')" class="flex-1 bg-secondary-container text-on-primary font-bold py-space-sm rounded border border-on-surface retro-btn">
-          Mode B (Sharpen Seed)
-        </button>
-      </div>
-
-      <div id="ideate-result" class="hidden bg-surface-container-low p-space-md rounded border border-outline-variant flex flex-col gap-space-xs text-body-sm">
-        <span class="font-bold text-primary uppercase text-[11px] tracking-wider">Proposed Video Concept</span>
-        <div><strong class="text-on-surface">Topic:</strong> <span id="ideate-res-topic"></span></div>
-        <div><strong class="text-on-surface">Angle:</strong> <span id="ideate-res-angle"></span></div>
-        <div><strong class="text-on-surface">Working Title:</strong> <span id="ideate-res-title"></span></div>
-        <div><strong class="text-on-surface">Thumbnail Concept:</strong> <span id="ideate-res-thumb"></span></div>
-        <div><strong class="text-on-surface">Why this works:</strong> <span id="ideate-res-why"></span></div>
-      </div>
+      <form id="create-episode-form" onsubmit="submitCreateEpisode(event)" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="field">
+          <label for="new-ep-title">Video Title / Idea</label>
+          <input type="text" id="new-ep-title" required placeholder="e.g. Why most people miss this daily trick" />
+        </div>
+        <div class="field">
+          <label for="new-ep-topic">Main Topic</label>
+          <input type="text" id="new-ep-topic" required placeholder="e.g. Simple explanation of what happens step by step" />
+        </div>
+        <div class="field">
+          <label for="new-ep-angle">Hook Angle (Why people watch)</label>
+          <input type="text" id="new-ep-angle" required placeholder="e.g. Unexpected twist in the first 3 seconds" />
+        </div>
+        <div class="field">
+          <label for="new-ep-duration">Video Length (Gemini adjusts scenes automatically)</label>
+          <input type="text" id="new-ep-duration" value="45s" placeholder="45s, 60s, 2 min, 3 min..." />
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+            <button type="button" class="cal-preset-btn" onclick="document.getElementById('new-ep-duration').value='30s'">30s Short</button>
+            <button type="button" class="cal-preset-btn" onclick="document.getElementById('new-ep-duration').value='45s'">45s Short</button>
+            <button type="button" class="cal-preset-btn" onclick="document.getElementById('new-ep-duration').value='60s'">60s Short</button>
+            <button type="button" class="cal-preset-btn" onclick="document.getElementById('new-ep-duration').value='2 min'">2 min Video</button>
+            <button type="button" class="cal-preset-btn" onclick="document.getElementById('new-ep-duration').value='3 min'">3 min Video</button>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closeCreateEpisodeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Video Project</button>
+        </div>
+      </form>
     </div>
   </div>
 
-  <!-- Assign Release Date Modal (Calendar) -->
-  <div id="assign-date-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-space-md">
-    <div class="bg-surface-container-lowest border-2 border-on-surface rounded-lg p-space-lg w-full max-w-md retro-card flex flex-col gap-space-md">
-      <div class="flex items-center justify-between pb-space-xs border-b border-outline-variant">
-        <span class="font-headline-sm text-headline-sm text-on-surface">Assign Release Date</span>
-        <button onclick="closeAssignDateModal()" class="text-on-surface-variant hover:text-on-surface">
-          <span class="material-symbols-outlined">close</span>
-        </button>
+  <!-- Smart Auto-Upload Modal (Direct Multi-File or Zip) -->
+  <div id="bulk-upload-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title">
+      <div class="modal-head">
+        <h2 id="bulk-modal-title" style="font-size:1.15rem;">Smart Auto-Upload (Files or .zip)</h2>
+        <button type="button" class="btn btn-small" onclick="closeBulkUploadModal()">Close</button>
       </div>
-      <p id="modal-date-ep-title" class="text-body-sm font-semibold text-primary">Episode Title</p>
-      <form id="assign-date-form" onsubmit="submitAssignDate(event)" class="flex flex-col gap-space-sm">
+      <p style="font-size:0.86rem; color:var(--ink-muted);">
+        Select <strong>one or multiple images, videos, or voice files directly</strong> (no zip needed!) or choose a <code>.zip</code>. Files auto-match to their scene &amp; episode by filename (e.g. <code>ep_141_s1_img.png</code>, <code>ep_2_is1_img.jpg</code>, <code>s1_video.mp4</code>).
+      </p>
+      <form id="bulk-upload-form" onsubmit="submitBulkUploadZip(event)" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="field">
+          <label for="bulk-upload-episode-select">Target Episode Scope</label>
+          <select id="bulk-upload-episode-select">
+            <option value="all">Auto-detect from filenames (All Episodes)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="bulk-upload-file-input">Media Files or .zip Archive (Multi-select supported)</label>
+          <input type="file" id="bulk-upload-file-input" multiple accept="image/*,video/*,audio/*,.zip,.mp3,.wav,.m4a,.aac,.ogg" onchange="onBulkFileSelectionChange(this.files)" required />
+          <div id="bulk-upload-file-list" class="bulk-picked-list hidden"></div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closeBulkUploadModal()">Cancel</button>
+          <button type="submit" id="btn-submit-bulk-upload" class="btn btn-primary">Auto-Match &amp; Fulfill</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Assign Release Date & Time Modal -->
+  <div id="assign-date-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="assign-modal-title">
+      <div class="modal-head">
+        <h2 id="assign-modal-title" style="font-size:1.15rem;">Schedule Release Slot</h2>
+        <button type="button" class="btn btn-small" onclick="closeAssignDateModal()">Close</button>
+      </div>
+      <p id="modal-date-ep-title" style="font-weight:700; font-size:0.92rem;">Episode Title</p>
+      <form id="assign-date-form" onsubmit="submitAssignDate(event)" style="display:flex; flex-direction:column; gap:12px;">
         <input type="hidden" id="modal-date-ep-id" />
-        <div class="flex flex-col gap-1">
-          <label class="text-label-sm font-semibold text-on-surface">Target Schedule Slot / Date:</label>
-          <input type="text" id="modal-date-input" required placeholder="e.g. Friday, 18:00 UTC or Oct 24, 18:00 UTC" class="w-full bg-surface-container-low border border-outline-variant rounded p-space-sm text-body-sm text-on-surface" />
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="field">
+            <label for="modal-date-input">Release Date</label>
+            <input type="date" id="modal-date-input" required oninput="validateScheduleModalInputs()" />
+          </div>
+          <div class="field">
+            <label for="modal-time-input">Release Time</label>
+            <input type="time" id="modal-time-input" required oninput="validateScheduleModalInputs()" />
+          </div>
         </div>
-        <p class="text-[11px] text-on-surface-variant">This date is saved directly into <code class="bg-surface-container px-1 py-0.5 rounded font-mono">data/episodes.json</code> for release planning.</p>
-        <div class="flex justify-end gap-space-sm pt-space-xs border-t border-outline-variant">
-          <button type="button" onclick="closeAssignDateModal()" class="px-space-md py-1 border border-outline-variant rounded text-on-surface hover:bg-surface-container">Cancel</button>
-          <button type="submit" class="bg-secondary-container text-on-primary font-bold px-space-lg py-1 rounded border border-on-surface retro-btn">Save Date</button>
+        <div id="modal-time-presets" class="cal-preset-row"></div>
+        <div id="modal-schedule-warn" class="vault-err hidden" style="margin:0; font-size:0.82rem;"></div>
+        <span class="hint" id="modal-schedule-hint">Only present/future dates &amp; times are allowed.</span>
+        <div class="modal-foot" style="justify-content:space-between;">
+          <button type="button" id="btn-clear-schedule" class="btn hidden" onclick="clearScheduleFromModal()">Clear Schedule</button>
+          <div style="display:flex; gap:8px; margin-left:auto;">
+            <button type="button" class="btn" onclick="closeAssignDateModal()">Cancel</button>
+            <button type="submit" id="btn-save-schedule" class="btn btn-primary">Save Schedule</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Preview Media / Storyboard / Final Cut Modal -->
+  <div id="preview-modal" class="modal-backdrop hidden">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="preview-modal-title" style="font-size:1.15rem;">Preview</h2>
+          <div id="preview-modal-sub" style="font-size:0.82rem; color:var(--ink-muted); margin-top:2px;"></div>
+        </div>
+        <button type="button" class="btn btn-small" onclick="closePreviewModal()">Close</button>
+      </div>
+      <div id="preview-modal-body" style="display:flex; flex-direction:column; gap:12px;"></div>
+      <div class="modal-foot" id="preview-modal-foot">
+        <button type="button" class="btn" onclick="closePreviewModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Episode & Studio Video/Audio Editor Modal -->
+  <div id="edit-episode-modal" class="modal-backdrop hidden">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="edit-ep-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="edit-ep-modal-title" style="font-size:1.15rem;">Complete Video &amp; Audio Toolkit</h2>
+          <div id="edit-ep-modal-sub" style="font-size:0.8rem; color:var(--ink-muted); margin-top:2px;">Crop, rotate, color grade, add text overlays, trim &amp; mix audio in one place</div>
+        </div>
+        <button type="button" class="btn btn-small" onclick="closeEditEpisodeModal()">Close</button>
+      </div>
+
+      <div class="seg" role="tablist" aria-label="Edit modal tabs">
+        <button type="button" id="edit-tab-btn-studio" role="tab" aria-pressed="true" onclick="switchEditModalTab('studio')">Video &amp; Audio Toolkit</button>
+        <button type="button" id="edit-tab-btn-meta" role="tab" aria-pressed="false" onclick="switchEditModalTab('meta')">Video Details</button>
+      </div>
+
+      <input type="hidden" id="edit-ep-id" />
+
+      <!-- Tab 1: Studio Video & Audio Editing -->
+      <div id="edit-panel-studio" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="studio-edit-grid">
+          <div class="studio-preview-col">
+            <div class="studio-preview-stage" id="studio-preview-stage">
+              <video id="studio-edit-video" controls playsinline preload="metadata"></video>
+              <div id="studio-live-text-overlay" class="studio-live-overlay hidden" aria-hidden="true"></div>
+              <div id="studio-video-loader" class="stage-loader hidden">
+                <span class="ui-spinner"></span>
+                <span id="studio-video-loader-text">Rendering edits...</span>
+              </div>
+              <div id="studio-edit-video-empty" class="tracker-video-empty hidden" style="padding:20px;">
+                <strong>No Video Built Yet</strong>
+                <span>Create the video first, then fine-tune crop, colors, text, cuts &amp; audio here.</span>
+              </div>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.76rem; color:var(--ink-muted);">
+              <span id="studio-preview-badge">9:16 Live Preview (1.00x)</span>
+              <span id="studio-video-time-readout" style="font-family:var(--font-mono);">0.0s</span>
+            </div>
+          </div>
+
+          <div class="studio-controls-col">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div class="seg" role="tablist" aria-label="Editor control mode">
+                <button type="button" id="studio-subtab-video" role="tab" aria-pressed="true" onclick="switchStudioSubTab('video')">Framing &amp; Trim</button>
+                <button type="button" id="studio-subtab-look" role="tab" aria-pressed="false" onclick="switchStudioSubTab('look')">Look &amp; Text</button>
+                <button type="button" id="studio-subtab-audio" role="tab" aria-pressed="false" onclick="switchStudioSubTab('audio')">Audio Mix</button>
+              </div>
+              <span id="studio-active-mode-hint" style="font-size:0.75rem; color:var(--ink-muted); font-weight:600;">Ratio, Zoom, Rotate &amp; Cut</span>
+            </div>
+
+            <!-- Subpane A: Framing, Transform, Cut & Speed -->
+            <div id="studio-pane-video" class="studio-subpane">
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Format, Rotate &amp; Mirror</strong>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Switch Shorts / Widescreen</span>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-aspect">Aspect Ratio</label>
+                    <select id="ed-aspect" onchange="onStudioControlPreview()">
+                      <option value="9:16">9:16 Vertical (Shorts)</option>
+                      <option value="16:9">16:9 Wide (YouTube)</option>
+                      <option value="1:1">1:1 Square</option>
+                      <option value="4:5">4:5 Portrait Feed</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-fit-mode">Frame Fit</label>
+                    <select id="ed-fit-mode" onchange="onStudioControlPreview()">
+                      <option value="crop">Fill Frame (Crop)</option>
+                      <option value="blur">Fit Full + Blur BG</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-rotation">Rotate</label>
+                    <select id="ed-rotation" onchange="onStudioControlPreview()">
+                      <option value="0">0° Normal</option>
+                      <option value="90">90° Right</option>
+                      <option value="180">180° Upside Down</option>
+                      <option value="270">270° Left</option>
+                    </select>
+                  </div>
+                </div>
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; cursor:pointer;">
+                  <input type="checkbox" id="ed-flip-h" onchange="onStudioControlPreview()" /> Mirror Flip Horizontally
+                </label>
+              </div>
+
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Zoom &amp; Focus Position</strong>
+                  <span id="studio-zoom-label" class="spec-chip">1.00x (Fit)</span>
+                </div>
+                <div class="field">
+                  <label for="ed-zoom">Zoom Scale (0.70x Out · 1.00x Fit · 1.70x In)</label>
+                  <input type="range" id="ed-zoom" min="0.70" max="1.70" step="0.05" value="1.00" oninput="onStudioControlPreview()" />
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-pan-x">Left / Right Focus (<span id="ed-pan-x-val">0%</span>)</label>
+                    <input type="range" id="ed-pan-x" min="-100" max="100" step="5" value="0" oninput="onStudioControlPreview()" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-pan-y">Up / Down Focus (<span id="ed-pan-y-val">0%</span>)</label>
+                    <input type="range" id="ed-pan-y" min="-100" max="100" step="5" value="0" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Video Trim &amp; Speed</strong>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Play video on left to mark time</span>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-trim-start">Start At (sec)</label>
+                    <div style="display:flex; gap:6px;">
+                      <input type="number" id="ed-trim-start" min="0" step="0.1" value="0" style="width:100%;" />
+                      <button type="button" class="btn btn-small" onclick="setTrimFromStudioVideo('start')" title="Use current video time">Set</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="ed-trim-end">End At (sec)</label>
+                    <div style="display:flex; gap:6px;">
+                      <input type="number" id="ed-trim-end" min="0.3" step="0.1" placeholder="Auto" style="width:100%;" />
+                      <button type="button" class="btn btn-small" onclick="setTrimFromStudioVideo('end')" title="Use current video time">Set</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="ed-speed">Speed</label>
+                    <select id="ed-speed" onchange="onStudioControlPreview()">
+                      <option value="0.75">0.75x Slow-Mo</option>
+                      <option value="0.90">0.90x Gentle</option>
+                      <option value="1.00" selected>1.00x Normal</option>
+                      <option value="1.10">1.10x Snappy</option>
+                      <option value="1.25">1.25x Fast</option>
+                      <option value="1.50">1.50x Hyper</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subpane B: Look Grading & On-Video Text Overlay -->
+            <div id="studio-pane-look" class="studio-subpane hidden">
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Color Look &amp; Picture Polish</strong>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Instant color grading</span>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-color">Color Preset</label>
+                    <select id="ed-color" onchange="onStudioControlPreview()">
+                      <option value="none">Original Colors</option>
+                      <option value="vibrant">Vibrant Punch</option>
+                      <option value="warm">Warm Storytelling</option>
+                      <option value="moody">Moody Contrast</option>
+                      <option value="cinematic">Cool Cinematic</option>
+                      <option value="bw">Black &amp; White</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-brightness">Brightness (<span id="ed-brightness-val">0%</span>)</label>
+                    <input type="range" id="ed-brightness" min="-0.30" max="0.30" step="0.02" value="0" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-contrast">Contrast (<span id="ed-contrast-val">100%</span>)</label>
+                    <input type="range" id="ed-contrast" min="0.70" max="1.50" step="0.02" value="1.00" oninput="onStudioControlPreview()" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-saturation">Color Intensity (<span id="ed-saturation-val">100%</span>)</label>
+                    <input type="range" id="ed-saturation" min="0.00" max="2.00" step="0.05" value="1.00" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+                <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:0.82rem; font-weight:600;">
+                  <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="ed-sharpen" /> Crisp Sharpen</label>
+                  <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="ed-vignette" /> Cinematic Edge Vignette</label>
+                  <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="ed-fade-in" /> Fade In</label>
+                  <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="ed-fade-out" /> Fade Out</label>
+                </div>
+              </div>
+
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>On-Video Text / Hook Banner</strong>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Burn headline onto video</span>
+                </div>
+                <div class="field">
+                  <label for="ed-overlay-text">Text Overlay (blank = no text)</label>
+                  <input type="text" id="ed-overlay-text" maxlength="120" placeholder="e.g. WAIT FOR THE END..." oninput="onStudioControlPreview()" />
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-overlay-pos">Position</label>
+                    <select id="ed-overlay-pos" onchange="onStudioControlPreview()">
+                      <option value="top" selected>Top</option>
+                      <option value="center">Center</option>
+                      <option value="bottom">Bottom</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-overlay-style">Style</label>
+                    <select id="ed-overlay-style" onchange="onStudioControlPreview()">
+                      <option value="shadow" selected>Clean Outline</option>
+                      <option value="pill">Dark Box</option>
+                      <option value="coral">Coral Highlight</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-overlay-size">Text Size (<span id="ed-overlay-size-val">58</span>px)</label>
+                    <input type="range" id="ed-overlay-size" min="32" max="96" step="2" value="58" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-overlay-start">Show From (sec)</label>
+                    <input type="number" id="ed-overlay-start" min="0" step="0.1" value="0" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-overlay-end">Hide At (sec, blank = whole video)</label>
+                    <input type="number" id="ed-overlay-end" min="0.3" step="0.1" placeholder="Full video" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subpane C: Audio Edits -->
+            <div id="studio-pane-audio" class="studio-subpane hidden">
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Voice &amp; Background Music</strong>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span id="studio-music-name" class="spec-chip">No BGM attached</span>
+                    <label class="btn btn-small" style="margin:0; cursor:pointer;">
+                      Attach / Replace Track
+                      <input type="file" accept=".mp3,.wav,.m4a,.aac,.ogg" class="hidden" onchange="if(this.files[0]) uploadStudioEditorMusic(this.files[0])" />
+                    </label>
+                  </div>
+                </div>
+                <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+                  <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; cursor:pointer;">
+                    <input type="checkbox" id="ed-voice-eq" /> Crisp Voice Clarity Boost (Removes low rumble)
+                  </label>
+                </div>
+                <div id="studio-music-preview-wrap" class="hidden" style="display:flex; flex-direction:column; gap:6px;">
+                  <audio id="studio-edit-audio" class="tracker-music-player" controls preload="metadata"></audio>
+                  <span id="studio-audio-live-note" style="font-size:0.74rem; color:var(--teal); font-weight:600;">Live Mix Preview active — press Play on video or audio and adjust sliders in real time!</span>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-voice-vol">Voiceover Volume (<span id="ed-voice-vol-val">100%</span>)</label>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                      <input type="range" id="ed-voice-vol" min="0" max="1.6" step="0.01" value="1.0" oninput="onStudioVoicePctSync('slider')" style="flex:1;" />
+                      <input type="number" id="ed-voice-vol-pct" min="0" max="160" step="1" value="100" oninput="onStudioVoicePctSync('num')" style="width:66px; text-align:right; font-family:var(--font-mono); font-size:0.8rem;" title="Exact voiceover %" />
+                    </div>
+                  </div>
+                  <div class="field" id="studio-music-vol-field">
+                    <label for="ed-music-vol">Music Track Volume (<span id="ed-music-vol-val">22%</span>)</label>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                      <input type="range" id="ed-music-vol" min="0" max="1.0" step="0.01" value="0.22" oninput="onStudioMusicPctSync('slider')" style="flex:1;" />
+                      <input type="number" id="ed-music-vol-pct" min="0" max="100" step="1" value="22" oninput="onStudioMusicPctSync('num')" style="width:66px; text-align:right; font-family:var(--font-mono); font-size:0.8rem;" title="Exact music %" />
+                    </div>
+                  </div>
+                </div>
+                <div id="studio-music-quick-row" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <span style="font-size:0.74rem; color:var(--ink-muted);">Quick Music %:</span>
+                  <button type="button" class="cal-preset-btn studio-music-quick-btn" onclick="setStudioMusicQuickPct(0)">0% Mute</button>
+                  <button type="button" class="cal-preset-btn studio-music-quick-btn" onclick="setStudioMusicQuickPct(10)">10%</button>
+                  <button type="button" class="cal-preset-btn studio-music-quick-btn" onclick="setStudioMusicQuickPct(22)">22%</button>
+                  <button type="button" class="cal-preset-btn studio-music-quick-btn" onclick="setStudioMusicQuickPct(45)">45%</button>
+                  <button type="button" class="cal-preset-btn studio-music-quick-btn" onclick="setStudioMusicQuickPct(75)">75%</button>
+                  <button type="button" class="cal-preset-btn studio-music-quick-btn" onclick="setStudioMusicQuickPct(100)">100%</button>
+                </div>
+              </div>
+
+              <div class="studio-section" id="studio-music-cut-section">
+                <div class="studio-section-head">
+                  <strong>Music Audio Cut &amp; Tail Fade</strong>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Slice exact chorus/drop from song</span>
+                </div>
+                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                  <div class="field">
+                    <label for="ed-music-start">Music Cut Start (sec)</label>
+                    <div style="display:flex; gap:5px;">
+                      <input type="number" id="ed-music-start" min="0" step="0.1" value="0" style="width:100%;" />
+                      <button type="button" id="ed-music-start-set" class="btn btn-small" onclick="setMusicCutFromStudioAudio('start')" title="Use current audio track time">Set</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="ed-music-end">Music Cut End (sec)</label>
+                    <div style="display:flex; gap:5px;">
+                      <input type="number" id="ed-music-end" min="0.3" step="0.1" placeholder="Full" style="width:100%;" />
+                      <button type="button" id="ed-music-end-set" class="btn btn-small" onclick="setMusicCutFromStudioAudio('end')" title="Use current audio track time">Set</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="ed-music-fade">Music Fade-Out (sec)</label>
+                    <input type="number" id="ed-music-fade" min="0" max="4" step="0.2" value="1.2" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-foot" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+          <button type="button" class="btn" onclick="resetStudioVideoAudioEdits()">Reset All Edits</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <a id="studio-download-mp4-btn" class="btn hidden" download="final_render.mp4">Download MP4</a>
+            <button type="button" class="btn" onclick="closeEditEpisodeModal()">Cancel</button>
+            <button type="button" id="btn-apply-studio-edits" class="btn btn-primary" onclick="applyStudioVideoAudioEdits()">Apply Edits to Video →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Episode Metadata Details -->
+      <form id="edit-episode-form" class="hidden" onsubmit="submitEditEpisode(event)" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="field">
+          <label for="edit-ep-title">Title</label>
+          <input type="text" id="edit-ep-title" required />
+        </div>
+        <div class="field">
+          <label for="edit-ep-topic">Topic</label>
+          <input type="text" id="edit-ep-topic" required />
+        </div>
+        <div class="field">
+          <label for="edit-ep-angle">Angle</label>
+          <input type="text" id="edit-ep-angle" required />
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="field">
+            <label for="edit-ep-duration">Target Duration</label>
+            <input type="text" id="edit-ep-duration" />
+          </div>
+          <div class="field">
+            <label for="edit-ep-stage">Pipeline Stage</label>
+            <select id="edit-ep-stage">
+              <option value="Concept">Concept</option>
+              <option value="Scripted">Scripted</option>
+              <option value="Prompts Generated">Prompts Generated</option>
+              <option value="Media Ready">Media Ready</option>
+              <option value="Ready for Assembly">Ready for Assembly</option>
+              <option value="Assembled — Ready to Schedule">Assembled — Ready to Schedule</option>
+              <option value="Scheduled for Release">Scheduled for Release</option>
+              <option value="Published">Published</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closeEditEpisodeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Details</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Mark Episode Published Modal -->
+  <div id="publish-episode-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="publish-modal-title">
+      <div class="modal-head">
+        <h2 id="publish-modal-title" style="font-size:1.15rem;">Log Published Short</h2>
+        <button type="button" class="btn btn-small" onclick="closePublishModal()">Close</button>
+      </div>
+      <p id="publish-ep-label" style="font-weight:700; font-size:0.92rem;"></p>
+      <form id="publish-episode-form" onsubmit="submitPublishEpisode(event)" style="display:flex; flex-direction:column; gap:12px;">
+        <input type="hidden" id="publish-ep-id" />
+        <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="field">
+            <label for="publish-platform-input">Platform</label>
+            <select id="publish-platform-input">
+              <option value="YouTube Shorts">YouTube Shorts</option>
+              <option value="Instagram Reels">Instagram Reels</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="publish-date-input">Publish Date</label>
+            <input type="date" id="publish-date-input" required />
+          </div>
+        </div>
+        <div class="field">
+          <label for="publish-url-input">Published URL (Optional)</label>
+          <input type="url" id="publish-url-input" placeholder="https://youtube.com/shorts/..." />
+        </div>
+        <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="field">
+            <label for="publish-views-input">Views (Optional)</label>
+            <input type="text" id="publish-views-input" placeholder="e.g. 12.4K" />
+          </div>
+          <div class="field">
+            <label for="publish-watch-input">Watch % (Optional)</label>
+            <input type="text" id="publish-watch-input" placeholder="e.g. 104%" />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closePublishModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Log Entry</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Adapt Viral Trend to Episode Modal -->
+  <div id="adapt-trend-modal" class="modal-backdrop hidden">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="adapt-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="adapt-modal-title" style="font-size:1.15rem;">Adapt Trend to Script &amp; Episode</h2>
+          <div id="adapt-modal-sub" style="font-size:0.8rem; color:var(--ink-muted); margin-top:2px;"></div>
+        </div>
+        <button type="button" class="btn btn-small" onclick="closeAdaptTrendModal()">Close</button>
+      </div>
+
+      <input type="hidden" id="adapt-trend-id" />
+      <div class="mob-stack-grid" style="display:grid; grid-template-columns:1.6fr 1fr; gap:10px;">
+        <div class="field">
+          <label for="adapt-twist-input">Your Idea / Change (Optional)</label>
+          <input type="text" id="adapt-twist-input" placeholder="e.g. Keep the main vibe & music beat, change setting to our story..." />
+        </div>
+        <div class="field">
+          <label for="adapt-duration-select">Video Length</label>
+          <select id="adapt-duration-select" onchange="previewAdaptedTrendScript()">
+            <option value="30s">30s Short (4 scenes)</option>
+            <option value="45s" selected>45s Short (5 scenes)</option>
+            <option value="60s">60s Short (7 scenes)</option>
+            <option value="90s">90s Short (10 scenes)</option>
+            <option value="2 min">2 min Video (12 scenes)</option>
+            <option value="3 min">3 min Video (18 scenes)</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" id="btn-adapt-generate" class="btn btn-small" onclick="previewAdaptedTrendScript()">Rewrite Script</button>
+        <button type="button" class="btn btn-small" onclick="copyAdaptedGeminiPrompt()">Copy Prompt for Gemini</button>
+        <span id="adapt-engine-note" style="font-size:0.78rem; color:var(--ink-muted);"></span>
+      </div>
+
+      <div class="field">
+        <label for="adapt-script-preview">Script Preview (You can edit directly before creating)</label>
+        <textarea id="adapt-script-preview" rows="12" style="font-family:var(--font-mono); font-size:0.8rem; line-height:1.55;"></textarea>
+      </div>
+
+      <label style="display:inline-flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:600; cursor:pointer;">
+        <input type="checkbox" id="adapt-auto-extract" checked />
+        Automatically create Image, Video &amp; Voice prompts after saving
+      </label>
+
+      <div class="modal-foot">
+        <button type="button" class="btn" onclick="closeAdaptTrendModal()">Cancel</button>
+        <button type="button" id="btn-adapt-create" class="btn btn-primary" onclick="confirmCreateEpisodeFromTrend()">Create Project &amp; Prompts →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- One-Click Upload to YouTube Shorts Modal -->
+  <div id="youtube-upload-modal" class="modal-backdrop hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="yt-upload-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="yt-upload-modal-title" style="font-size:1.15rem;">Upload to YouTube Shorts</h2>
+          <div id="yt-upload-sub" style="font-size:0.8rem; color:var(--ink-muted); margin-top:2px;"></div>
+        </div>
+        <button type="button" class="btn btn-small" onclick="closeYoutubeUploadModal()">Close</button>
+      </div>
+
+      <div id="yt-upload-auth-warn" class="vault-err hidden" style="margin:0; font-size:0.82rem;">
+        <div>YouTube Channel not connected yet. Connect your channel first to enable 1-click upload.</div>
+        <button type="button" class="btn btn-small" onclick="closeYoutubeUploadModal(); navigateTo('settings');" style="margin-top:6px;">Open Settings → Connect YouTube</button>
+      </div>
+
+      <form id="yt-upload-form" onsubmit="submitYoutubeUpload(event)" style="display:flex; flex-direction:column; gap:12px;">
+        <input type="hidden" id="yt-up-ep-id" />
+        <div class="field">
+          <label for="yt-up-title">YouTube Title (auto-includes #Shorts if short enough)</label>
+          <input type="text" id="yt-up-title" maxlength="100" required />
+        </div>
+        <div class="field">
+          <label for="yt-up-desc">Description</label>
+          <textarea id="yt-up-desc" rows="3"></textarea>
+        </div>
+        <div class="field">
+          <label for="yt-up-tags">Tags (comma-separated)</label>
+          <input type="text" id="yt-up-tags" placeholder="Shorts, Storytelling, Viral" />
+        </div>
+        <div class="field">
+          <label for="yt-up-privacy">Visibility / Publish Mode</label>
+          <select id="yt-up-privacy" onchange="onYtPrivacyChange()">
+            <option value="private">Private Draft (review inside YouTube Studio first)</option>
+            <option value="unlisted">Unlisted (share link only)</option>
+            <option value="public">Public Immediately</option>
+            <option value="scheduled">Schedule Future Publish Time</option>
+          </select>
+        </div>
+        <div id="yt-up-schedule-row" class="hidden mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="field">
+            <label for="yt-up-date">Publish Date</label>
+            <input type="date" id="yt-up-date" />
+          </div>
+          <div class="field">
+            <label for="yt-up-time">Publish Time</label>
+            <input type="time" id="yt-up-time" />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closeYoutubeUploadModal()">Cancel</button>
+          <button type="submit" id="btn-yt-upload-submit" class="btn btn-primary">Upload MP4 to YouTube</button>
         </div>
       </form>
     </div>

@@ -50,4 +50,4 @@ Never generate, suggest, or include any of the following:
 ## Integrity & Boundaries
 - **No Fake Hype:** Never artificially inflate a subtle moment for dramatic views. If an emotion is quiet and understated, let it stay quiet and tender.
 - **No Deceptive Packaging:** Titles and hooks must reflect genuine moments in the video—never make false promises that the story fails to fulfill.
-- **Elegance Over Shock:** Rely on curiosity and emotional resonance rather than outrage or sensory overload.
+- **Elegance Over Shock:** Rely on curiosity and emotional resonance rather than outrage or sensory overload.   

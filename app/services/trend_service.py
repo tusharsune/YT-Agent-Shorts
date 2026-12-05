@@ -1,0 +1,1081 @@
+import hashlib
+import importlib.util
+import json
+import logging
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+
+from app.services import email_service, episode_service, prompt_extractor, script_service
+from app.services.json_store import DATA_LOCK, read_json, write_json_atomic
+
+logger = logging.getLogger("yt_shorts.trends")
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+DATA_DIR = BASE_DIR / "data"
+EPISODES_DIR = BASE_DIR / "episodes"
+EPISODES_FILE = DATA_DIR / "episodes.json"
+TRENDS_FILE = DATA_DIR / "trends.json"
+WATCHLIST_FILE = DATA_DIR / "watchlist.json"
+SKILLS_DIR = BASE_DIR / ".agents" / "skills"
+HOOKS_JSON = SKILLS_DIR / "yt-script" / "hooks.json"
+SWIPE_PY = SKILLS_DIR / "yt-viral" / "swipe.py"
+VOICE_MD_FILE = BASE_DIR / ".agents" / "youtube" / "voice.md"
+
+DEFAULT_WATCHLIST: Dict[str, Any] = {
+    "region": "IN",
+    "min_multiple": 2.0,
+    "alert_min_multiple": 2.5,
+    "auto_scan_hours": 0,
+    "display_limit": 20,
+    "email_alerts": True,
+    "channels": [],
+    "queries": [
+        "trending shorts remix song",
+        "viral meme edit shorts",
+        "trending indian shorts",
+        "viral storytelling shorts"
+    ]
+}
+
+
+def is_real_api_key(val: Optional[str]) -> bool:
+    """Return True only when an env var looks like a real key (not a template placeholder)."""
+    return script_service._is_real_key(val or "")
+
+
+def _now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _load_hooks_catalog() -> List[Dict[str, Any]]:
+    if not HOOKS_JSON.exists():
+        return []
+    try:
+        return json.loads(HOOKS_JSON.read_text(encoding="utf-8")).get("hooks", [])
+    except Exception:
+        return []
+
+
+def classify_hook_formula(title: str) -> Tuple[str, str]:
+    """Match a title against hooks.json formulas and return (name, shape)."""
+    hooks = _load_hooks_catalog()
+    best_count = 0
+    best_hook: Optional[Dict[str, Any]] = None
+    for h in hooks:
+        hits = sum(1 for pat in h.get("match", []) if re.search(pat, title or "", re.I))
+        if hits > best_count:
+            best_count = hits
+            best_hook = h
+    if best_hook:
+        return best_hook.get("name", "Unclassified"), best_hook.get("shape", "")
+    return "Pattern / Visual Hook", "Opens mid-action or on a striking contrast that stops the scroll inside 2 seconds."
+
+
+def _trend_id_from_key(raw: str) -> str:
+    digest = hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"tr_{digest}"
+
+
+def _read_voice_summary(max_chars: int = 2600) -> str:
+    if VOICE_MD_FILE.exists():
+        return VOICE_MD_FILE.read_text(encoding="utf-8").strip()[:max_chars]
+    return "Warm, grounded storyteller cadence; concise visual beats; no clickbait openers."
+
+
+def get_watchlist_config() -> Dict[str, Any]:
+    with DATA_LOCK:
+        cfg = read_json(WATCHLIST_FILE, None)
+        if isinstance(cfg, dict):
+            merged = dict(DEFAULT_WATCHLIST)
+            merged.update(cfg)
+            return merged
+        write_json_atomic(WATCHLIST_FILE, DEFAULT_WATCHLIST)
+        return dict(DEFAULT_WATCHLIST)
+
+
+def save_watchlist_config(updates: Dict[str, Any]) -> Dict[str, Any]:
+    with DATA_LOCK:
+        cfg = get_watchlist_config()
+        for key in ("region", "min_multiple", "alert_min_multiple", "auto_scan_hours", "display_limit", "email_alerts", "channels", "queries"):
+            if key in updates and updates[key] is not None:
+                cfg[key] = updates[key]
+        cfg["region"] = re.sub(r"[^A-Z]", "", str(cfg.get("region") or "IN").upper())[:2] or "IN"
+        try:
+            cfg["min_multiple"] = max(1.1, min(50.0, float(cfg.get("min_multiple") or 2.0)))
+        except (TypeError, ValueError):
+            cfg["min_multiple"] = 2.0
+        try:
+            cfg["alert_min_multiple"] = max(1.2, min(50.0, float(cfg.get("alert_min_multiple") or 2.5)))
+        except (TypeError, ValueError):
+            cfg["alert_min_multiple"] = 2.5
+        try:
+            cfg["auto_scan_hours"] = max(0, min(168, int(cfg.get("auto_scan_hours") or 0)))
+        except (TypeError, ValueError):
+            cfg["auto_scan_hours"] = 0
+        try:
+            raw_dl = int(cfg.get("display_limit") if cfg.get("display_limit") is not None else 20)
+            cfg["display_limit"] = 0 if raw_dl <= 0 else max(5, min(100, raw_dl))
+        except (TypeError, ValueError):
+            cfg["display_limit"] = 20
+        cfg["email_alerts"] = bool(cfg.get("email_alerts", True))
+        if not isinstance(cfg.get("channels"), list):
+            cfg["channels"] = []
+        if not isinstance(cfg.get("queries"), list):
+            cfg["queries"] = list(DEFAULT_WATCHLIST["queries"])
+        write_json_atomic(WATCHLIST_FILE, cfg)
+        return cfg
+
+
+def get_trends_store() -> Dict[str, Any]:
+    with DATA_LOCK:
+        data = read_json(TRENDS_FILE, None)
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            if not isinstance(data.get("seen_ids"), list):
+                data["seen_ids"] = []
+            return data
+        default_store = {"last_scan_at": None, "last_scan_note": "No scan run yet", "seen_ids": [], "items": []}
+        write_json_atomic(TRENDS_FILE, default_store)
+        return default_store
+
+
+def save_trends_store(store: Dict[str, Any]) -> None:
+    with DATA_LOCK:
+        write_json_atomic(TRENDS_FILE, store)
+
+
+def _canonical_video_key(item: Dict[str, Any]) -> str:
+    url = str(item.get("url") or "").strip()
+    if url:
+        for pat in (
+            r"youtube\.com/shorts/([A-Za-z0-9_-]{11})",
+            r"[?&]v=([A-Za-z0-9_-]{11})",
+            r"youtu\.be/([A-Za-z0-9_-]{11})",
+        ):
+            m = re.search(pat, url, re.I)
+            if m:
+                return f"yt:{m.group(1)}"
+        return f"url:{url.lower()}"
+    return str(item.get("id") or _trend_id_from_key(str(item.get("title") or "")))
+
+
+def clear_seen_trend_history() -> Dict[str, Any]:
+    with DATA_LOCK:
+        store = get_trends_store()
+        cleared = len(store.get("seen_ids") or [])
+        store["seen_ids"] = []
+        save_trends_store(store)
+        return {"status": "success", "cleared_count": cleared}
+
+
+def _find_yt_dlp_cmd() -> Optional[List[str]]:
+    exe = shutil.which("yt-dlp")
+    if exe:
+        return [exe]
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
+    return None
+
+
+def _parse_iso_duration_sec(iso_dur: str) -> int:
+    m = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", str(iso_dur or ""))
+    if not m:
+        return 0
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+
+
+def _detect_audio_cue(title: str, track: str = "", artist: str = "", description: str = "") -> str:
+    if track:
+        return f"{track} — {artist}".strip(" —") if artist else track
+    combined = f"{title} {description}"
+    music_hint = re.search(r"(?:song|audio|bgm|music|track|remix)\s*[:\-]\s*([^\n|]{3,50})", combined, re.I)
+    if music_hint:
+        return music_hint.group(1).strip()
+    if any(k in title.lower() for k in ("remix", "song", "bgm", "mashup", "edit", "trend")):
+        return "Trending Song / Synced Rhythm Cut"
+    return "Original Narration + Subtle Beat"
+
+
+def _fetch_youtube_most_popular(region: str = "IN", limit: int = 25) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Fetch trending public YouTube videos across top viral categories via API key if set, else yt-dlp."""
+    email_service._load_env_vars()
+    raw_yt_key = os.environ.get("YOUTUBE_API_KEY", "").strip()
+    yt_key = raw_yt_key if is_real_api_key(raw_yt_key) else ""
+    items: List[Dict[str, Any]] = []
+    notes: List[str] = []
+
+    if yt_key:
+        try:
+            seen_ids = set()
+            # Scan Overall + Music (10) + Comedy (23) + Entertainment (24) to capture broad & audio trends
+            for cat_id, cat_label in ((None, "All"), ("10", "Music"), ("23", "Comedy"), ("24", "Entertainment")):
+                params: Dict[str, Any] = {
+                    "part": "snippet,statistics,contentDetails",
+                    "chart": "mostPopular",
+                    "regionCode": region,
+                    "maxResults": 18 if cat_id else min(25, limit),
+                    "key": yt_key,
+                }
+                if cat_id:
+                    params["videoCategoryId"] = cat_id
+                resp = requests.get(
+                    "https://www.googleapis.com/youtube/v3/videos",
+                    params=params,
+                    timeout=12,
+                )
+                if not resp.ok:
+                    if not items:
+                        notes.append(f"YouTube API HTTP {resp.status_code} — using public yt-dlp fallback")
+                    break
+                data = resp.json()
+                for row in data.get("items", []):
+                    vid_id = row.get("id", "")
+                    if not vid_id or vid_id in seen_ids:
+                        continue
+                    seen_ids.add(vid_id)
+                    snip = row.get("snippet", {})
+                    stats = row.get("statistics", {})
+                    title = snip.get("title", "")
+                    dur = _parse_iso_duration_sec(row.get("contentDetails", {}).get("duration", ""))
+                    views = int(stats.get("viewCount") or 0)
+                    formula, shape = classify_hook_formula(title)
+                    thumbs = snip.get("thumbnails", {})
+                    thumb_url = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url")
+                    url = f"https://www.youtube.com/shorts/{vid_id}" if (0 < dur <= 65) else f"https://www.youtube.com/watch?v={vid_id}"
+                    items.append({
+                        "id": _trend_id_from_key(f"yt_pop:{vid_id}"),
+                        "source": "youtube_most_popular",
+                        "channel": snip.get("channelTitle", "YouTube Trending"),
+                        "title": title,
+                        "url": url,
+                        "views": views,
+                        "channel_median": views,
+                        "multiple": 2.4 if (0 < dur <= 65) else 1.8,
+                        "duration_sec": dur,
+                        "formula": formula,
+                        "why_it_worked": shape or f"Charting in {region} ({cat_label}) — live YouTube trending velocity.",
+                        "audio_cue": _detect_audio_cue(title, description=snip.get("description", "")),
+                        "remix_format": "Trend Velocity Remix (Keep core reveal + adapt visual setup)",
+                        "thumbnail": thumb_url,
+                        "discovered_at": _now_iso(),
+                        "alerted": False,
+                    })
+            if items:
+                notes.append(f"YouTube API mostPopular ({region}): {len(items)} videos across All/Music/Comedy/Entertainment")
+                return items, notes
+        except Exception as e:
+            notes.append(f"YouTube API error ({e}) — using public yt-dlp fallback")
+
+    yt_dlp = _find_yt_dlp_cmd()
+    if not yt_dlp:
+        notes.append("Neither YOUTUBE_API_KEY nor yt-dlp available for YouTube trending scan")
+        return items, notes
+
+    try:
+        proc = subprocess.run(
+            [*yt_dlp, "--flat-playlist", "--playlist-end", str(limit), "-J", "https://www.youtube.com/feed/trending"],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
+            payload = json.loads(proc.stdout)
+            for ent in payload.get("entries", [])[:limit]:
+                if not ent or not ent.get("title"):
+                    continue
+                vid_id = ent.get("id", "")
+                title = ent.get("title", "")
+                views = int(ent.get("view_count") or 0)
+                dur = int(ent.get("duration") or 0)
+                formula, shape = classify_hook_formula(title)
+                url = ent.get("url") or (f"https://www.youtube.com/watch?v={vid_id}" if vid_id else "")
+                if url and not url.startswith("http"):
+                    url = f"https://www.youtube.com/watch?v={url}"
+                items.append({
+                    "id": _trend_id_from_key(f"yt_pop:{vid_id or title}"),
+                    "source": "youtube_most_popular",
+                    "channel": ent.get("channel") or ent.get("uploader") or "YouTube Trending",
+                    "title": title,
+                    "url": url,
+                    "views": views,
+                    "channel_median": views,
+                    "multiple": 2.0,
+                    "duration_sec": dur,
+                    "formula": formula,
+                    "why_it_worked": shape or "Charting on public YouTube Trending feed.",
+                    "audio_cue": _detect_audio_cue(title),
+                    "remix_format": "Trending Wave Adaptation (Mirror pacing & visual hook)",
+                    "thumbnail": ent.get("thumbnail"),
+                    "discovered_at": _now_iso(),
+                    "alerted": False,
+                })
+            notes.append(f"yt-dlp Trending ({region}): {len(items)} items")
+    except Exception as e:
+        notes.append(f"yt-dlp Trending skipped: {str(e)[:120]}")
+
+    return items, notes
+
+
+def _run_swipe_outlier_ranker(collected: List[Dict[str, Any]], min_multiple: float) -> List[Dict[str, Any]]:
+    """Run .agents/skills/yt-viral/swipe.py on collected videos, with in-process fallback."""
+    if not collected:
+        return []
+
+    if SWIPE_PY.exists():
+        import tempfile
+        try:
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
+                json.dump(collected, tmp)
+                tmp_path = tmp.name
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(SWIPE_PY), tmp_path, "--min", str(min_multiple), "--json"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
+                    data = json.loads(proc.stdout)
+                    return data.get("outliers", [])
+            finally:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    by_ch: Dict[str, List[Dict[str, Any]]] = {}
+    for row in collected:
+        by_ch.setdefault(row.get("channel", "?"), []).append(row)
+
+    out: List[Dict[str, Any]] = []
+    for ch, vids in by_ch.items():
+        if len(vids) < 4:
+            continue
+        views = [float(v.get("views") or 0) for v in vids]
+        med = statistics.median(views) if views else 0
+        if med <= 0:
+            continue
+        for v in vids:
+            mult = float(v.get("views") or 0) / med
+            if mult >= min_multiple:
+                formula, _ = classify_hook_formula(v.get("title", ""))
+                out.append({
+                    "channel": ch,
+                    "title": v.get("title", ""),
+                    "views": int(v.get("views") or 0),
+                    "median": int(med),
+                    "multiple": round(mult, 2),
+                    "formula": formula,
+                    "url": v.get("url", ""),
+                })
+    out.sort(key=lambda r: -r["multiple"])
+    return out
+
+
+def _scan_watchlist_and_queries(cfg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Collect public videos for monitored channels & niche queries via yt-dlp."""
+    yt_dlp = _find_yt_dlp_cmd()
+    discovered: List[Dict[str, Any]] = []
+    notes: List[str] = []
+
+    if not yt_dlp:
+        notes.append("yt-dlp not found — install yt-dlp to scan watchlist creators & niche search")
+        return discovered, notes
+
+    collected_for_swipe: List[Dict[str, Any]] = []
+    url_meta_map: Dict[str, Dict[str, Any]] = {}
+
+    for ch in cfg.get("channels", [])[:15]:
+        if not isinstance(ch, dict):
+            continue
+        ch_url = str(ch.get("url") or "").strip()
+        ch_name = str(ch.get("name") or ch_url).strip()
+        if not ch_url:
+            continue
+        if ch_url.startswith("@"):
+            ch_url = f"https://www.youtube.com/{ch_url}"
+        if not ch_url.lower().startswith(("http://", "https://")):
+            notes.append(f"Watchlist {ch_name}: skipped invalid URL")
+            continue
+        target_urls = [ch_url.rstrip("/") + "/shorts", ch_url] if "@" in ch_url and "/shorts" not in ch_url else [ch_url]
+        entries: List[Dict[str, Any]] = []
+        for target in target_urls:
+            try:
+                proc = subprocess.run(
+                    [*yt_dlp, "--flat-playlist", "--playlist-end", "14", "-J", "--", target],
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                )
+                if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
+                    entries = json.loads(proc.stdout).get("entries", []) or []
+                    if entries:
+                        break
+            except Exception:
+                continue
+
+        kept = 0
+        for ent in entries:
+            if not ent or not ent.get("title"):
+                continue
+            vid_id = ent.get("id", "")
+            vurl = ent.get("url") or (f"https://www.youtube.com/watch?v={vid_id}" if vid_id else "")
+            if vurl and not vurl.startswith("http"):
+                vurl = f"https://www.youtube.com/watch?v={vurl}"
+            views = int(ent.get("view_count") or 0)
+            dur = int(ent.get("duration") or 0)
+            collected_for_swipe.append({
+                "channel": ch_name,
+                "title": ent.get("title", ""),
+                "views": views,
+                "url": vurl,
+                "duration": dur,
+            })
+            url_meta_map[vurl] = {"duration_sec": dur, "thumbnail": ent.get("thumbnail")}
+            kept += 1
+        notes.append(f"Watchlist {ch_name}: {kept} clips sampled")
+
+    outliers = _run_swipe_outlier_ranker(collected_for_swipe, float(cfg.get("min_multiple") or 2.0))
+    for o in outliers:
+        vurl = o.get("url", "")
+        meta = url_meta_map.get(vurl, {})
+        formula_name, shape = classify_hook_formula(o.get("title", ""))
+        discovered.append({
+            "id": _trend_id_from_key(f"outlier:{vurl or o.get('title')}"),
+            "source": "watchlist_outlier",
+            "channel": o.get("channel", ""),
+            "title": o.get("title", ""),
+            "url": vurl,
+            "views": int(o.get("views") or 0),
+            "channel_median": int(o.get("median") or 0),
+            "multiple": float(o.get("multiple") or 1.0),
+            "duration_sec": int(meta.get("duration_sec") or 0),
+            "formula": o.get("formula") or formula_name,
+            "why_it_worked": f"Outperformed creator median by {o.get('multiple')}x ({shape or 'strong hook structure'}).",
+            "audio_cue": _detect_audio_cue(o.get("title", "")),
+            "remix_format": "Outlier Blueprint (Replicate opening beat & tension arc in your niche)",
+            "thumbnail": meta.get("thumbnail"),
+            "discovered_at": _now_iso(),
+            "alerted": False,
+        })
+
+    # Niche search queries (discover cross-channel breakout themes & audio trends)
+    for query in cfg.get("queries", [])[:4]:
+        q_clean = str(query or "").strip()
+        if not q_clean:
+            continue
+        try:
+            proc = subprocess.run(
+                [*yt_dlp, "--flat-playlist", "--playlist-end", "8", "-J", f"ytsearch8:{q_clean}"],
+                capture_output=True,
+                text=True,
+                timeout=22,
+            )
+            if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
+                entries = json.loads(proc.stdout).get("entries", []) or []
+                valid = [e for e in entries if e and e.get("title") and int(e.get("view_count") or 0) > 0]
+                if not valid:
+                    continue
+                med = statistics.median([float(e.get("view_count") or 0) for e in valid])
+                for ent in sorted(valid, key=lambda x: -int(x.get("view_count") or 0))[:3]:
+                    views = int(ent.get("view_count") or 0)
+                    mult = round(views / med, 2) if med > 0 else 1.5
+                    vid_id = ent.get("id", "")
+                    vurl = ent.get("url") or (f"https://www.youtube.com/watch?v={vid_id}" if vid_id else "")
+                    if vurl and not vurl.startswith("http"):
+                        vurl = f"https://www.youtube.com/watch?v={vurl}"
+                    title = ent.get("title", "")
+                    formula, shape = classify_hook_formula(title)
+                    discovered.append({
+                        "id": _trend_id_from_key(f"search:{vurl or title}"),
+                        "source": "niche_search",
+                        "channel": ent.get("channel") or ent.get("uploader") or f"Search: {q_clean}",
+                        "title": title,
+                        "url": vurl,
+                        "views": views,
+                        "channel_median": int(med),
+                        "multiple": mult,
+                        "duration_sec": int(ent.get("duration") or 0),
+                        "formula": formula,
+                        "why_it_worked": shape or f"Top result for '{q_clean}' ({mult}x search cohort median).",
+                        "audio_cue": _detect_audio_cue(title),
+                        "remix_format": "90% Core Trend + 10% Creator Twist (Same audio/hook vibe, fresh visual story)",
+                        "thumbnail": ent.get("thumbnail"),
+                        "discovered_at": _now_iso(),
+                        "alerted": False,
+                    })
+                notes.append(f"Search '{q_clean}': sampled {len(valid)} clips")
+        except Exception as e:
+            notes.append(f"Search '{q_clean}' skipped: {str(e)[:80]}")
+
+    return discovered, notes
+
+
+def _is_short_item(item: Dict[str, Any]) -> bool:
+    dur = int(item.get("duration_sec") or 0)
+    url = str(item.get("url") or "").lower()
+    return (0 < dur <= 65) or "/shorts/" in url
+
+
+def _dispatch_breakout_email_if_needed(store: Dict[str, Any], cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if not cfg.get("email_alerts", True):
+        return None
+    notif_status = email_service.get_email_notification_status()
+    if not notif_status.get("configured"):
+        return None
+
+    min_alert = float(cfg.get("alert_min_multiple") or 2.5)
+    candidates = [
+        item for item in store.get("items", [])
+        if not item.get("alerted")
+        and item.get("source") in ("watchlist_outlier", "youtube_most_popular", "niche_search")
+        and (
+            float(item.get("multiple") or 0) >= min_alert
+            or int(item.get("views") or 0) >= 5_000_000
+        )
+    ]
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda x: (-float(x.get("multiple") or 0), -int(x.get("views") or 0)))
+    top = candidates[:5]
+    lines = [
+        f"YT Shorts Trend Radar spotted {len(candidates)} breakout short(s) above {min_alert}x:",
+        "",
+    ]
+    for idx, t in enumerate(top, start=1):
+        lines.append(
+            f"{idx}. [{t.get('multiple', 0)}x · {int(t.get('views') or 0):,} views] {t.get('title')}"
+        )
+        lines.append(
+            f"   Channel: {t.get('channel')} | Hook Formula: {t.get('formula')} | Audio: {t.get('audio_cue')}"
+        )
+        if t.get("url"):
+            lines.append(f"   Link: {t['url']}")
+        lines.append("")
+    lines.append("Open Trend Radar in YT Shorts -> click 'Adapt to Episode' to spin up a script in your voice.")
+
+    res = email_service.send_notification(
+        subject=f"YT Shorts Viral Alert: {len(top)} Breakout Trend(s) Detected ({top[0].get('multiple')}x+)",
+        message="\n".join(lines),
+    )
+    if res.get("status") == "success":
+        alerted_ids = {t["id"] for t in top}
+        for item in store.get("items", []):
+            if item.get("id") in alerted_ids:
+                item["alerted"] = True
+    return res
+
+
+def run_trend_scan(force_popular: bool = True) -> Dict[str, Any]:
+    """Run a trend scan excluding previously shown videos so each scan brings fresh results."""
+    cfg = get_watchlist_config()
+    store = get_trends_store()
+
+    seen_list: List[str] = list(store.get("seen_ids") or [])
+    seen_set = set(seen_list)
+
+    # Keep user-saved manual/adapted cards, and mark prior auto-scanned cards as seen so they don't repeat
+    preserved_items: List[Dict[str, Any]] = []
+    for old in store.get("items", []):
+        vkey = _canonical_video_key(old)
+        tid = old.get("id")
+        for key in (vkey, tid):
+            if key and key not in seen_set:
+                seen_set.add(key)
+                seen_list.append(key)
+        is_manual = old.get("source") in ("manual_link", "manual_idea")
+        if is_manual or old.get("adapted_episode_id"):
+            preserved_items.append(old)
+
+    all_notes: List[str] = []
+    raw_candidates: List[Dict[str, Any]] = []
+
+    if force_popular:
+        pop_items, pop_notes = _fetch_youtube_most_popular(region=cfg.get("region", "IN"))
+        raw_candidates.extend(pop_items)
+        all_notes.extend(pop_notes)
+
+    wl_items, wl_notes = _scan_watchlist_and_queries(cfg)
+    raw_candidates.extend(wl_items)
+    all_notes.extend(wl_notes)
+
+    # Filter out any video already seen in past scans (or duplicated in the same batch)
+    unseen_items: List[Dict[str, Any]] = []
+    batch_seen = set(seen_set)
+    skipped_repeats = 0
+    for item in raw_candidates:
+        tid = item.get("id") or ""
+        vkey = _canonical_video_key(item)
+        if tid in batch_seen or vkey in batch_seen:
+            skipped_repeats += 1
+            continue
+        batch_seen.add(tid)
+        batch_seen.add(vkey)
+        unseen_items.append(item)
+
+    unseen_items.sort(key=lambda x: (
+        0 if _is_short_item(x) else 1,
+        -int(x.get("views") or 0),
+        -float(x.get("multiple") or 0),
+    ))
+
+    # Only persist newly discovered unseen items up to max pool (and record them as seen for future scans)
+    new_scan_batch = unseen_items[:120]
+    for item in new_scan_batch:
+        for key in (_canonical_video_key(item), item.get("id")):
+            if key and key not in seen_set:
+                seen_set.add(key)
+                seen_list.append(key)
+
+    preserved_ids = {p.get("id") for p in preserved_items if p.get("id")}
+    merged = new_scan_batch + [p for p in preserved_items if p.get("id") not in {x.get("id") for x in new_scan_batch}]
+    if not new_scan_batch and skipped_repeats:
+        all_notes.append(f"Skipped {skipped_repeats} already-shown video(s); click 'Reset Seen' to show them again.")
+    elif skipped_repeats:
+        all_notes.append(f"Filtered out {skipped_repeats} previously shown video(s).")
+
+    store["items"] = merged[:120]
+    store["seen_ids"] = seen_list[-2500:]
+    store["last_scan_at"] = _now_iso()
+    store["last_scan_note"] = " | ".join(all_notes) if all_notes else "Scan finished"
+
+    email_res = _dispatch_breakout_email_if_needed(store, cfg)
+    save_trends_store(store)
+
+    return {
+        "status": "success",
+        "added_count": len(new_scan_batch),
+        "skipped_repeats": skipped_repeats,
+        "total_items": len(store["items"]),
+        "last_scan_at": store["last_scan_at"],
+        "notes": all_notes,
+        "email_alert": email_res,
+        "items": store["items"],
+    }
+
+
+def analyze_manual_trend(
+    url: str = "",
+    title: str = "",
+    audio_cue: str = "",
+    twist_idea: str = "",
+    channel: str = "",
+    fetch_metadata: bool = True,
+) -> Dict[str, Any]:
+    """
+    Analyze a pasted YouTube/Instagram/TikTok trend link or manual viral concept.
+    Enriches public link metadata via yt-dlp when possible, classifies its hook pattern,
+    and saves it cleanly into data/trends.json.
+    """
+    clean_url = (url or "").strip()
+    clean_title = (title or "").strip()
+    clean_audio = (audio_cue or "").strip()
+    clean_twist = (twist_idea or "").strip()
+    clean_channel = (channel or "").strip()
+    views = 0
+    duration_sec = 0
+    thumb = None
+    meta_note = ""
+
+    if clean_url and fetch_metadata:
+        if not clean_url.lower().startswith(("http://", "https://")):
+            meta_note = "Link is not http/https — saved using your manual description."
+        else:
+            yt_dlp = _find_yt_dlp_cmd()
+            if yt_dlp:
+                try:
+                    proc = subprocess.run(
+                        [*yt_dlp, "--dump-single-json", "--no-download", "--no-playlist", "--", clean_url],
+                        capture_output=True,
+                        text=True,
+                        timeout=18,
+                    )
+                    if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
+                        meta = json.loads(proc.stdout)
+                        clean_title = clean_title or meta.get("title") or "Untitled Viral Clip"
+                        clean_channel = clean_channel or meta.get("channel") or meta.get("uploader") or "Manual Reference"
+                        views = int(meta.get("view_count") or 0)
+                        duration_sec = int(meta.get("duration") or 0)
+                        thumb = meta.get("thumbnail")
+                        track = meta.get("track") or ""
+                        artist = meta.get("artist") or ""
+                        if not clean_audio:
+                            clean_audio = _detect_audio_cue(clean_title, track, artist, meta.get("description", ""))
+                        meta_note = "Extracted public link metadata via yt-dlp."
+                    else:
+                        meta_note = "Platform restricted public metadata — saved using your manual description."
+                except Exception as e:
+                    meta_note = f"Link inspect fallback ({str(e)[:80]}) — saved using your manual description."
+            else:
+                meta_note = "Saved using your manual trend notes (install yt-dlp for auto link metadata)."
+
+    if not clean_title:
+        if clean_audio:
+            clean_title = f"Viral Audio Format: {clean_audio}"
+        elif clean_twist:
+            clean_title = clean_twist[:70]
+        elif clean_url:
+            clean_title = f"Trend Reference ({clean_url[:48]})"
+        else:
+            raise ValueError("Enter a Trend Title, URL, or Audio/Song reference to analyze.")
+
+    formula, shape = classify_hook_formula(clean_title)
+    final_audio = clean_audio or _detect_audio_cue(clean_title)
+    tid = _trend_id_from_key(f"manual:{clean_url or clean_title}:{final_audio}")
+
+    item = {
+        "id": tid,
+        "source": "manual_link" if clean_url else "manual_idea",
+        "channel": clean_channel or ("Instagram / External" if "instagram" in clean_url.lower() else "Creator Swipe File"),
+        "title": clean_title,
+        "url": clean_url,
+        "views": views,
+        "channel_median": views,
+        "multiple": 3.0,
+        "duration_sec": duration_sec,
+        "formula": formula,
+        "why_it_worked": clean_twist or shape or "Saved manual viral format for 90% core replication + personal twist.",
+        "audio_cue": final_audio,
+        "remix_format": "90% Viral Format + 10% Signature Twist",
+        "notes": clean_twist,
+        "thumbnail": thumb,
+        "discovered_at": _now_iso(),
+        "alerted": True,
+    }
+
+    store = get_trends_store()
+    items = [x for x in store.get("items", []) if x.get("id") != tid]
+    items.insert(0, item)
+    store["items"] = items[:120]
+    save_trends_store(store)
+
+    return {
+        "status": "success",
+        "item": item,
+        "meta_note": meta_note,
+    }
+
+
+def delete_trend_item(trend_id: str) -> bool:
+    store = get_trends_store()
+    before = len(store.get("items", []))
+    target = next((x for x in store.get("items", []) if x.get("id") == trend_id), None)
+    store["items"] = [x for x in store.get("items", []) if x.get("id") != trend_id]
+    if target:
+        seen = list(store.get("seen_ids") or [])
+        for key in (_canonical_video_key(target), target.get("id")):
+            if key and key not in seen:
+                seen.append(key)
+        store["seen_ids"] = seen[-2500:]
+    if len(store["items"]) < before:
+        save_trends_store(store)
+        return True
+    return False
+
+
+def build_trend_adaptation_prompt(trend: Dict[str, Any], creator_twist: str = "", target_duration: str = "45s") -> str:
+    """Build the Gemini prompt combining trend pattern + voice.md + dynamic duration scene count."""
+    voice_rules = _read_voice_summary()
+    dur_str = (target_duration or "45s").strip()
+    plan = script_service.plan_scenes_for_duration(dur_str)
+    skeleton = script_service.build_dynamic_scene_skeleton(plan["scene_count"])
+    twist = (creator_twist or trend.get("notes") or "").strip() or "Keep 90% of the viral rhythm, visual surprise, and audio vibe, while grounding the payoff in our authentic storytelling style."
+
+    return f"""Write a {dur_str} ({plan['format_label']}) script with {plan['scene_count']} scenes adapted from this breakout trend.
+
+[SOURCE TREND INTEL]
+- Reference Title: {trend.get('title', '')}
+- Source / Creator: {trend.get('channel', '')} ({int(trend.get('views') or 0):,} views, {trend.get('multiple', 1.0)}x breakout)
+- Hook Formula Pattern: {trend.get('formula', '')}
+- Audio / Song / Sound Vibe: {trend.get('audio_cue', '')}
+- Why It Worked: {trend.get('why_it_worked', '')}
+- Creator's Creative Twist / Direction: {twist}
+- Target Duration & Pacing: {dur_str} (~{plan['seconds']}s total -> write {plan['scene_count']} scenes, ~{plan['avg_sec_per_scene']}s / ~{plan['avg_words_per_scene']} words per scene)
+
+[CHANNEL VOICE & TONE RULES (.agents/youtube/voice.md)]
+{voice_rules}
+
+[QUALITY RULES — CRITICAL]
+1. NEVER output generic placeholders. Every [ON SCREEN: ...] tag MUST describe a vivid, photorealistic camera shot (exact subject, setting, action, lighting, and expression) tailored to the creative twist above.
+2. Generate ALL {plan['scene_count']} scenes cleanly (Hook + Scene 1 through Scene {plan['scene_count'] - 1}) so the full script naturally fills {dur_str}.
+3. Write the ## Hook spoken Voice line to score 72+: use "you" or "your" inside the first 6 words, anchor with a specific detail or number, state stakes or contrast, keep it 9–20 words, and leave the outcome open.
+4. Follow the channel voice rules strictly — zero hype cliches or subscribe pitches.
+5. ALWAYS include a strong `Tags:` line with 15–20 high-reach YouTube SEO tags (comma-separated: mix broad viral discovery tags, topic keywords, audio/trend keywords, and curiosity search queries) so this video reaches maximum relevant audience.
+
+[OUTPUT FORMAT — RETURN ONLY MARKDOWN MATCHING THIS {plan['scene_count']}-SCENE STRUCTURE]
+# <Catchy Video Title>
+Topic: <One-sentence core premise>
+Angle: <Emotional hook / what makes this version click>
+Target Duration: {dur_str}
+Audio Track: {trend.get('audio_cue', 'Original Narration')}
+Tags: <15-20 comma-separated high-reach YouTube SEO tags>
+
+{skeleton}
+"""
+
+
+def _build_skill_template_script(trend: Dict[str, Any], creator_twist: str = "") -> Dict[str, Any]:
+    """Deterministic smart adaptation fallback when GEMINI_API_KEY isn't set."""
+    raw_title = str(trend.get("title") or "Viral Remix Short").strip()
+    twist = (creator_twist or trend.get("notes") or "").strip()
+    audio = str(trend.get("audio_cue") or "Trending Rhythm Track").strip()
+    formula = str(trend.get("formula") or "The Reveal").strip()
+
+    short_title = f"{raw_title[:42].strip()} — Remix" if not twist else twist[:52].strip()
+    topic = f"Adapting '{raw_title}' with {audio} ({formula})"
+    angle = twist or f"Uses the proven {formula} pacing of the original trend while upgrading visual storytelling and audio timing."
+
+    hook_voice = (
+        f"You keep hearing this {audio} everywhere—wait until you see what happens when we rebuild the twist ourselves."
+        if "song" in audio.lower() or "remix" in audio.lower()
+        else f"Why did {int(trend.get('views') or 0):,} people watch this twice? Look closely at the first two seconds."
+        if int(trend.get("views") or 0) > 5000
+        else "Watch what happens in the first three seconds—nobody expects the second frame."
+    )
+
+    base_tags = [
+        "shorts", "youtube shorts", "viral", "trending", "storytelling",
+        re.sub(r"[^a-zA-Z0-9 ]+", " ", raw_title).strip()[:35],
+        re.sub(r"[^a-zA-Z0-9 ]+", " ", audio).strip()[:35],
+        re.sub(r"[^a-zA-Z0-9 ]+", " ", formula).strip()[:30],
+        "viral video", "must watch", "trending now", "fyp", "reels",
+        "story time", "plot twist", "facts",
+    ]
+    tags_clean = ", ".join([t for t in dict.fromkeys([x.strip() for x in base_tags if x.strip()])])
+
+    script_md = f"""# {short_title}
+Topic: {topic}
+Angle: {angle}
+Target Duration: 40s
+Audio Track: {audio}
+Tags: {tags_clean}
+
+## Hook
+[ON SCREEN: Instant 9:16 cold open matching the exact silhouette/energy of '{raw_title[:45]}', crisp vertical motion inside 1.5s.]
+Voice: "{hook_voice}"
+Delivery: [Intriguing, conversational, 0.4s pause right before the visual snap]
+
+## Scene 1 — The Familiar Rhythm
+[ON SCREEN: Mirror the recognizable trend setup using high-contrast moody lighting while '{audio}' swells underneath at 25% mix.]
+Voice: "Everyone knows how this setup usually goes—and you already think you know the punchline."
+Delivery: [Measured storytelling rhythm, slight lean-in anticipation]
+
+## Scene 2 — The Personal Twist
+[ON SCREEN: Rapid beat-synced cut revealing the unexpected remix angle ({twist or 'authentic craft reveal'}) right on the music drop.]
+Voice: "Instead of copying it frame for frame, we flipped the moment right when the beat drops."
+Delivery: [Crisp emphasis on the beat drop, 0.5s pause to let the visual breathe]
+
+## Scene 3 — The Payoff & Loop
+[ON SCREEN: Clean hero frame resolving the visual back into the opening framing for an effortless loop with '{audio}'.]
+Voice: "One familiar sound, one unexpected detail—and suddenly the whole frame hits differently."
+Delivery: [Warm, resonant landing, let the final beat ring out cleanly]
+"""
+    return {
+        "title": short_title,
+        "topic": topic,
+        "angle": angle,
+        "target_duration": "40s",
+        "audio_cue": audio,
+        "tags": [t.strip() for t in tags_clean.split(",") if t.strip()],
+        "script_markdown": script_md,
+        "engine": "skill-template",
+    }
+
+
+def _parse_draft_from_markdown(
+    markdown_text: str,
+    trend: Dict[str, Any],
+    creator_twist: str,
+    engine: str,
+) -> Dict[str, Any]:
+    title_m = re.search(r"^#\s+(.+)$", markdown_text, re.M)
+    topic_m = re.search(r"^Topic:\s*(.+)$", markdown_text, re.M | re.I)
+    angle_m = re.search(r"^Angle:\s*(.+)$", markdown_text, re.M | re.I)
+    dur_m = re.search(r"^Target Duration:\s*(.+)$", markdown_text, re.M | re.I)
+    audio_m = re.search(r"^Audio Track:\s*(.+)$", markdown_text, re.M | re.I)
+    tags_list = script_service.extract_tags_from_markdown(markdown_text)
+    return {
+        "title": title_m.group(1).strip() if title_m else f"{trend.get('title', 'Trend')[:42]} Remix",
+        "topic": topic_m.group(1).strip() if topic_m else trend.get("title", ""),
+        "angle": angle_m.group(1).strip() if angle_m else (creator_twist or trend.get("why_it_worked", "")),
+        "target_duration": dur_m.group(1).strip() if dur_m else "45s",
+        "audio_cue": audio_m.group(1).strip() if audio_m else trend.get("audio_cue", ""),
+        "tags": tags_list,
+        "script_markdown": markdown_text.rstrip() + "\n",
+        "engine": engine,
+    }
+
+
+def adapt_trend_to_script(
+    trend_id: str,
+    creator_twist: str = "",
+    use_gemini: bool = True,
+    target_duration: str = "45s",
+) -> Dict[str, Any]:
+    """Generate an adapted script from a trend via Gemini API (if keyed) or smart template."""
+    store = get_trends_store()
+    trend = next((x for x in store.get("items", []) if x.get("id") == trend_id), None)
+    if not trend:
+        raise ValueError(f"Trend {trend_id} not found")
+
+    if creator_twist.strip():
+        trend["notes"] = creator_twist.strip()
+        save_trends_store(store)
+
+    dur_str = (target_duration or "45s").strip()
+    master_prompt = build_trend_adaptation_prompt(trend, creator_twist, target_duration=dur_str)
+
+    email_service._load_env_vars()
+    raw_gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_key = raw_gemini_key if is_real_api_key(raw_gemini_key) else ""
+    draft: Optional[Dict[str, Any]] = None
+    ai_note = ""
+
+    if use_gemini and gemini_key:
+        cand_text, used_model, err_summary = script_service.call_gemini_text(gemini_key, master_prompt)
+        if (
+            cand_text
+            and re.search(r"^#{1,3}\s+.*(?:hook|scene)", cand_text, re.I | re.M)
+            and re.search(r"(?:Voice|Dialogue|Spoken):", cand_text, re.I)
+        ):
+            draft = _parse_draft_from_markdown(cand_text, trend, creator_twist, f"gemini ({used_model})")
+            ai_note = f"Generated live with {used_model}."
+        elif err_summary:
+            ai_note = f"Gemini fallback ({err_summary[:140]}) — template ready."
+
+    if not draft:
+        draft = _build_skill_template_script(trend, creator_twist)
+        if not gemini_key:
+            ai_note = "Created structured adaptation template (set GEMINI_API_KEY in .env for live LLM rewriting, or copy the Gemini Pro prompt)."
+        elif not ai_note:
+            ai_note = "Created structured adaptation template (Gemini response did not match scene format)."
+
+    return {
+        "status": "success",
+        "trend": trend,
+        "draft": draft,
+        "gemini_prompt": master_prompt,
+        "ai_note": ai_note,
+    }
+
+
+def create_episode_from_trend(
+    trend_id: str,
+    creator_twist: str = "",
+    auto_extract: bool = True,
+    script_override: Optional[str] = None,
+    target_duration: str = "45s",
+) -> Dict[str, Any]:
+    """Create a real episode + script.md + prompts from an analyzed trend."""
+    clean_override = (script_override or "").strip()
+    dur_str = (target_duration or "45s").strip()
+    if clean_override:
+        store = get_trends_store()
+        trend = next((x for x in store.get("items", []) if x.get("id") == trend_id), None)
+        if not trend:
+            raise ValueError(f"Trend {trend_id} not found")
+        draft = _parse_draft_from_markdown(clean_override, trend, creator_twist, "user-reviewed")
+        adapted = {
+            "trend": trend,
+            "draft": draft,
+            "ai_note": "Used reviewed script preview.",
+            "gemini_prompt": build_trend_adaptation_prompt(trend, creator_twist, target_duration=dur_str),
+        }
+    else:
+        adapted = adapt_trend_to_script(trend_id, creator_twist=creator_twist, use_gemini=True, target_duration=dur_str)
+        draft = adapted["draft"]
+        trend = adapted["trend"]
+
+    with DATA_LOCK:
+        episodes = read_json(EPISODES_FILE, [])
+        if not isinstance(episodes, list):
+            episodes = []
+
+        new_num = episode_service.allocate_next_episode_number()
+        ep_id = f"ep_{new_num}"
+        title = draft["title"]
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-", title.lower()).strip("-")[:48] or f"ep-{new_num}"
+
+        ep_path = EPISODES_DIR / f"{ep_id}_{slug}"
+        (ep_path / "media").mkdir(parents=True, exist_ok=True)
+        (ep_path / "music").mkdir(parents=True, exist_ok=True)
+
+        new_ep: Dict[str, Any] = {
+            "id": ep_id,
+            "episode_number": new_num,
+            "title": title,
+            "slug": slug,
+            "topic": draft["topic"],
+            "angle": draft["angle"],
+            "target_duration": draft.get("target_duration") or "45s",
+            "stage": "Scripted",
+            "status": "draft",
+            "progress": 0,
+            "total_prompts": 0,
+            "fulfilled_prompts": 0,
+            "scheduled_date": None,
+            "score": None,
+            "script_status": "Adapted from Trend",
+            "output_file": None,
+            "blocker_note": None,
+            "youtube_url": None,
+            "source_trend_id": trend_id,
+            "audio_cue": draft.get("audio_cue") or trend.get("audio_cue"),
+            "tags": draft.get("tags") or [],
+            "music_file": None,
+            "music_volume": 0.22,
+        }
+
+        (ep_path / "script.md").write_text(draft["script_markdown"], encoding="utf-8")
+        write_json_atomic(ep_path / "meta.json", new_ep)
+
+        episodes.append(new_ep)
+        write_json_atomic(EPISODES_FILE, episodes)
+
+    # Auto-score spoken hook via hookscore.py
+    hook_match = re.search(r"#{1,3}\s*.*hook[\s\S]*?(?:Voice|Dialogue|Spoken):\s*\"?([^\n\"]+)", draft["script_markdown"], re.I)
+    if hook_match:
+        script_service.run_hookscore(hook_match.group(1).strip(), episode_id=ep_id)
+
+    extract_res = None
+    extract_error = None
+    if auto_extract:
+        try:
+            extract_res = prompt_extractor.extract_and_save_prompts(ep_id, draft["script_markdown"])
+        except Exception as exc:
+            extract_error = str(exc)
+            logger.warning("Prompt extraction failed for trend episode %s: %s", ep_id, exc)
+
+    # Record back-link on the trend item
+    with DATA_LOCK:
+        store = get_trends_store()
+        for t in store.get("items", []):
+            if t.get("id") == trend_id:
+                t["adapted_episode_id"] = ep_id
+                break
+        save_trends_store(store)
+
+        refreshed = read_json(EPISODES_FILE, [])
+        if isinstance(refreshed, list):
+            new_ep = next((e for e in refreshed if e.get("id") == ep_id), new_ep)
+
+    return {
+        "status": "success",
+        "episode": new_ep,
+        "engine": draft.get("engine"),
+        "ai_note": adapted.get("ai_note"),
+        "gemini_prompt": adapted.get("gemini_prompt"),
+        "prompts_count": (extract_res or {}).get("prompts_count", 0),
+        "extract_error": extract_error,
+    }
