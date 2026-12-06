@@ -37,4 +37,11 @@ if __name__ == "__main__":
     print(" YT Shorts — Automation Dashboard")
     print(f" Server: http://{host}:{port}")
     print("=" * 60)
-    uvicorn.run("app.main:app", host=host, port=port, reload=use_reload)
+    uvicorn.run(
+        "app.main:app",
+        host=host,
+        port=port,
+        reload=use_reload,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )

@@ -34,12 +34,41 @@ _OAUTH_STATE_TTL_SEC = 900
 _OAUTH_STATUS_LOCK = threading.Lock()
 _OAUTH_STATUS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 _OAUTH_STATUS_TTL_SEC = 120.0
+_EXPLICITLY_DISCONNECTED = False
+_CLOUD_SECRETS_DIR = Path("/etc/secrets")
 
 
 def _invalidate_oauth_status_cache() -> None:
     with _OAUTH_STATUS_LOCK:
         _OAUTH_STATUS_CACHE["ts"] = 0.0
         _OAUTH_STATUS_CACHE["data"] = None
+
+
+def _seed_json_secret_file(target_path: Path, env_var: str, fallback_secret_name: str, required_keys: Optional[tuple[str, ...]] = None) -> None:
+    """Seed a local JSON secret file from a cloud env var or Render /etc/secrets mount when missing."""
+    if target_path.exists():
+        return
+    email_service._load_env_vars()
+    raw = os.environ.get(env_var, "").strip()
+    if not raw:
+        cloud_file = _CLOUD_SECRETS_DIR / fallback_secret_name
+        if cloud_file.exists():
+            try:
+                raw = cloud_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                return
+    if not raw:
+        return
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return
+        if required_keys and not any(k in parsed for k in required_keys):
+            return
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(json.dumps(parsed), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def _packages_available() -> bool:
@@ -54,7 +83,14 @@ def get_client_secrets_path() -> Path:
     email_service._load_env_vars()
     configured = os.environ.get("YOUTUBE_CLIENT_SECRETS_FILE", "client_secrets.json").strip() or "client_secrets.json"
     p = Path(configured)
-    return p if p.is_absolute() else (BASE_DIR / p)
+    resolved = p if p.is_absolute() else (BASE_DIR / p)
+    if not resolved.exists():
+        _seed_json_secret_file(resolved, "YOUTUBE_CLIENT_SECRETS_JSON", resolved.name, ("web", "installed"))
+    if not resolved.exists():
+        cloud_candidate = _CLOUD_SECRETS_DIR / resolved.name
+        if cloud_candidate.exists():
+            return cloud_candidate
+    return resolved
 
 
 def _detect_client_type(secrets_path: Path) -> Optional[str]:
@@ -81,6 +117,8 @@ def save_client_secrets_bytes(raw_bytes: bytes) -> Dict[str, Any]:
         raise ValueError("Not a valid Google OAuth client_secrets.json (missing 'web' or 'installed' credentials block).")
 
     dest = get_client_secrets_path()
+    if dest.parent == _CLOUD_SECRETS_DIR:
+        dest = BASE_DIR / dest.name
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(raw_bytes)
     _invalidate_oauth_status_cache()
@@ -88,7 +126,11 @@ def save_client_secrets_bytes(raw_bytes: bytes) -> Dict[str, Any]:
 
 
 def _load_valid_credentials():
-    if not _packages_available() or not TOKEN_FILE.exists():
+    if not _packages_available():
+        return None
+    if not TOKEN_FILE.exists() and not _EXPLICITLY_DISCONNECTED:
+        _seed_json_secret_file(TOKEN_FILE, "YOUTUBE_TOKEN_JSON", TOKEN_FILE.name)
+    if not TOKEN_FILE.exists():
         return None
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -225,9 +267,11 @@ def complete_oauth_callback(state_token: str, code: str) -> Dict[str, Any]:
         flow.code_verifier = entry["code_verifier"]
     flow.fetch_token(code=code)
 
+    global _EXPLICITLY_DISCONNECTED
     creds = flow.credentials
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
+    _EXPLICITLY_DISCONNECTED = False
     _invalidate_oauth_status_cache()
     return get_oauth_status(force_refresh=True)
 
@@ -369,6 +413,8 @@ def refresh_publish_log_stats() -> List[Dict[str, Any]]:
 
 
 def disconnect_oauth() -> Dict[str, Any]:
+    global _EXPLICITLY_DISCONNECTED
+    _EXPLICITLY_DISCONNECTED = True
     if TOKEN_FILE.exists():
         try:
             TOKEN_FILE.unlink()

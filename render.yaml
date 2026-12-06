@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: yt-agent-shorts
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: STUDIO_AUTH_REQUIRED
+        value: "true"
+      - key: STUDIO_USERNAME
+        value: Money
+      - key: STUDIO_PASSWORD
+        sync: false
+      - key: STUDIO_SESSION_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: YOUTUBE_API_KEY
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: YOUTUBE_CLIENT_SECRETS_JSON
+        sync: false
+      - key: YOUTUBE_TOKEN_JSON
+        sync: false

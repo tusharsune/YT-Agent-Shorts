@@ -36,6 +36,27 @@ def _get_episode_render_lock(episode_id: str) -> threading.RLock:
         return lock
 
 
+def _is_low_mem_env() -> bool:
+    """Detect memory-constrained cloud containers (e.g. Render 512 MB free tier)."""
+    flag = os.environ.get("FFMPEG_LOW_MEM", "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    return os.environ.get("RENDER", "").strip().lower() in ("1", "true", "yes")
+
+
+def _ffmpeg_encode_flags(default_preset: str = "medium") -> List[str]:
+    if _is_low_mem_env():
+        threads = os.environ.get("FFMPEG_THREADS", "2").strip() or "2"
+        return ["-threads", threads, "-preset", "veryfast"]
+    return ["-preset", default_preset]
+
+
+def _ffmpeg_timeout_sec() -> int:
+    return 300 if _is_low_mem_env() else 180
+
+
 def _find_ffmpeg_exe() -> Optional[str]:
     """Locate ffmpeg executable from PATH, imageio_ffmpeg, or common Windows paths."""
     found = shutil.which("ffmpeg")
@@ -957,7 +978,7 @@ def _apply_edits_and_music_ffmpeg(
                 "-t", f"{effective_dur:.3f}",
                 str(mixed_wav),
             ]
-            aud_proc = subprocess.run(aud_cmd, capture_output=True, text=True, timeout=180)
+            aud_proc = subprocess.run(aud_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
             if aud_proc.returncode != 0:
                 return aud_proc
 
@@ -969,7 +990,7 @@ def _apply_edits_and_music_ffmpeg(
                     "-filter_complex", f"[0:v]{vf_str}[vout]",
                     "-map", "[vout]",
                     "-map", "1:a:0",
-                    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", *_ffmpeg_encode_flags("medium"), "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
                 ]
             else:
                 vid_cmd += [
@@ -985,7 +1006,7 @@ def _apply_edits_and_music_ffmpeg(
                 "-movflags", "+faststart",
                 str(tmp_out),
             ]
-            return subprocess.run(vid_cmd, capture_output=True, text=True, timeout=180)
+            return subprocess.run(vid_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
 
         proc = _run_ffmpeg_pass(use_normalize=True)
         if proc.returncode != 0 and "normalize" in (proc.stderr or "").lower():
@@ -1045,9 +1066,10 @@ def _assemble_with_ffmpeg(
                 else:
                     cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
 
+                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (2160, 3840)
                 filter_complex = (
                     f"[0:v]setpts={slow_ratio:.4f}*(PTS-STARTPTS),{vf_base},settb=AVTB[v1];"
-                    f"[1:v]scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,"
+                    f"[1:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,crop={kb_w}:{kb_h},"
                     f"zoompan=z='min(zoom+0.0012,1.14)':d={part2_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
                     f"setsar=1,format=yuv420p,settb=AVTB[v2];"
                     f"[v1][v2]xfade=transition=fade:duration={fade_dur:.2f}:offset={xfade_offset:.3f},setpts=PTS-STARTPTS,format=yuv420p[vout];"
@@ -1112,8 +1134,9 @@ def _assemble_with_ffmpeg(
                     cmd += ["-i", str(voice_path)]
                 else:
                     cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (2160, 3840)
                 vf = (
-                    f"scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,"
+                    f"scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,crop={kb_w}:{kb_h},"
                     f"zoompan=z='min(zoom+0.0012,1.14)':d={total_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
                     f"setsar=1,format=yuv420p"
                 )
@@ -1126,7 +1149,7 @@ def _assemble_with_ffmpeg(
             cmd += [
                 "-t", f"{target_dur:.3f}",
                 "-c:v", "libx264",
-                "-preset", "fast",
+                *_ffmpeg_encode_flags("fast"),
                 "-crf", "16",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
@@ -1136,7 +1159,7 @@ def _assemble_with_ffmpeg(
                 str(seg_path),
             ]
 
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
             if proc.returncode != 0:
                 raise RuntimeError(
                     f"FFmpeg scene {s_num} failed: {(proc.stderr or proc.stdout)[-400:]}"
@@ -1159,12 +1182,12 @@ def _assemble_with_ffmpeg(
         joined_tmp = tmp / "joined_raw.mp4"
         concat_cmd = [
             ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", *_ffmpeg_encode_flags("medium"), "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "224k", "-ar", "44100", "-ac", "2",
             "-movflags", "+faststart",
             str(joined_tmp),
         ]
-        proc = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=180)
+        proc = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg concat failed: {(proc.stderr or proc.stdout)[-400:]}")
 
