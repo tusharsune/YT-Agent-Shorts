@@ -3,6 +3,7 @@
   "min_multiple": 2.0,
   "alert_min_multiple": 2.5,
   "auto_scan_hours": 0,
+  "display_limit": 10,
   "email_alerts": true,
   "channels": [],
   "queries": [

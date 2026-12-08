@@ -104,6 +104,11 @@ STUDIO_AUTH_REQUIRED = os.environ.get("STUDIO_AUTH_REQUIRED", "true").strip().lo
 _AUTH_EXEMPT_API_PATHS = {
     "/api/health",
     "/api/auth/login",
+    "/api/auth/otp/request",
+    "/api/auth/otp/verify",
+    "/api/auth/forgot-password",
+    "/api/auth/reset-password/verify",
+    "/api/auth/reset-password",
     "/api/auth/logout",
     "/api/auth/hint",
     "/api/youtube/auth/callback",
@@ -175,7 +180,34 @@ def serve_index():
 def health_check():
     return {"status": "ok", "version": "2.0.0"}
 
-# ----------------- Authentication API (Creator Login) -----------------
+# ----------------- Authentication API (Email OTP & Creator Vault) -----------------
+def _set_auth_cookie(request: Request, response: Response, token: Optional[str]) -> None:
+    if not token:
+        return
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    is_https = request.url.scheme == "https" or fwd_proto == "https"
+    response.set_cookie(
+        key="yt_studio_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+        max_age=7 * 86400,
+    )
+
+
+def _resolve_public_base_url(request: Request) -> str:
+    app_base = os.environ.get("APP_BASE_URL", "").strip().rstrip("/")
+    if app_base:
+        return app_base
+    origin = str(request.base_url).rstrip("/")
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if fwd_proto == "https" and origin.startswith("http://"):
+        origin = "https://" + origin[len("http://"):]
+    return origin
+
+
 @app.post("/api/auth/login")
 def login_endpoint(payload: Dict[str, Any], request: Request, response: Response):
     username = str(payload.get("username") or "").strip()
@@ -183,21 +215,53 @@ def login_endpoint(payload: Dict[str, Any], request: Request, response: Response
     res = auth_service.verify_credentials(username, password)
     if "error" in res:
         raise HTTPException(status_code=401, detail=res["error"])
-    token = res.get("token")
-    if token:
-        is_https = (
-            request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto", "").lower() == "https"
-        )
-        response.set_cookie(
-            key="yt_studio_session",
-            value=token,
-            httponly=True,
-            samesite="lax",
-            secure=is_https,
-            path="/",
-            max_age=7 * 86400,
-        )
+    _set_auth_cookie(request, response, res.get("token"))
+    return res
+
+
+@app.post("/api/auth/otp/request")
+async def request_otp_endpoint(payload: Dict[str, Any]):
+    email_input = str(payload.get("email") or "").strip()
+    res = await asyncio.to_thread(auth_service.request_login_otp, email_input)
+    if "error" in res:
+        status_code = 429 if "wait " in res["error"].lower() else 400
+        raise HTTPException(status_code=status_code, detail=res["error"])
+    return res
+
+
+@app.post("/api/auth/otp/verify")
+def verify_otp_endpoint(payload: Dict[str, Any], request: Request, response: Response):
+    email_input = str(payload.get("email") or "").strip()
+    otp_code = str(payload.get("otp") or "").strip()
+    res = auth_service.verify_login_otp(email_input, otp_code)
+    if "error" in res:
+        raise HTTPException(status_code=401, detail=res["error"])
+    _set_auth_cookie(request, response, res.get("token"))
+    return res
+
+
+@app.post("/api/auth/forgot-password")
+async def forgot_password_endpoint(request: Request):
+    base_url = _resolve_public_base_url(request)
+    res = await asyncio.to_thread(auth_service.request_password_reset_link, base_url)
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return res
+
+
+@app.get("/api/auth/reset-password/verify")
+def verify_reset_token_endpoint(token: str = Query("")):
+    valid = bool(auth_service.verify_reset_token(token))
+    return {"valid": valid}
+
+
+@app.post("/api/auth/reset-password")
+def complete_reset_password_endpoint(payload: Dict[str, Any]):
+    token = str(payload.get("token") or "").strip()
+    new_password = str(payload.get("new_password") or "").strip()
+    res = auth_service.complete_password_reset(token, new_password)
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
     return res
 
 @app.post("/api/auth/logout")
@@ -371,7 +435,12 @@ def get_episode_storyboard_endpoint(episode_id: str):
 
 @app.post("/api/episodes/{episode_id}/assemble")
 def assemble_episode_endpoint(episode_id: str):
-    return assembly_service.assemble_episode_video(episode_id)
+    return assembly_service.start_assemble_episode_background(episode_id)
+
+
+@app.get("/api/episodes/{episode_id}/assemble/status")
+def assemble_episode_status_endpoint(episode_id: str):
+    return assembly_service.get_assemble_status(episode_id)
 
 @app.post("/api/episodes/sync")
 def sync_pipeline():
@@ -864,6 +933,66 @@ async def apply_episode_video_edits_endpoint(episode_id: str, payload: Dict[str,
     return res
 
 
+@app.post("/api/episodes/{episode_id}/edits/start")
+def start_episode_video_edits_endpoint(episode_id: str, payload: Dict[str, Any]):
+    if payload.get("music_volume") is not None:
+        try:
+            assembly_service.set_episode_music_volume(episode_id, float(payload["music_volume"]))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid music_volume value: {exc}")
+    return assembly_service.start_apply_video_edits_background(episode_id, payload)
+
+
+@app.post("/api/episodes/{episode_id}/source-video")
+async def upload_episode_source_video_endpoint(episode_id: str, file: UploadFile = File(...)):
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in assembly_service.VIDEO_EXTS:
+        raise HTTPException(status_code=400, detail="Unsupported video format. Upload MP4, MOV, WEBM, or MKV.")
+    contents = await _read_upload_limited(file, MAX_MEDIA_UPLOAD_BYTES, label="source video")
+    try:
+        return await asyncio.to_thread(
+            assembly_service.replace_episode_source_video,
+            episode_id,
+            file.filename or "clip.mp4",
+            contents,
+            True,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/studio/channel-logo")
+def get_channel_logo_endpoint():
+    return assembly_service.get_channel_logo_info()
+
+
+@app.get("/api/studio/channel-logo/file")
+def get_channel_logo_file_endpoint():
+    logo_path = assembly_service._find_channel_logo()
+    if not logo_path:
+        raise HTTPException(status_code=404, detail="No channel logo uploaded yet.")
+    return FileResponse(logo_path, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/studio/channel-logo")
+async def upload_channel_logo_endpoint(file: UploadFile = File(...)):
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in assembly_service.IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="Unsupported image format. Upload PNG, WEBP, or JPG.")
+    contents = await _read_upload_limited(file, 15 * 1024 * 1024, label="channel logo")
+    try:
+        return assembly_service.save_channel_logo(file.filename or "channel_logo.png", contents)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/studio/channel-logo")
+def delete_channel_logo_endpoint():
+    return assembly_service.clear_channel_logo()
+
+
 @app.post("/api/studio/reset")
 def reset_studio_workspace_endpoint():
     return episode_service.reset_workspace_data()
@@ -950,6 +1079,14 @@ async def create_episode_from_trend_endpoint(trend_id: str, payload: Optional[Di
             body.get("script_override"),
             str(body.get("target_duration") or "45s"),
         )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/trends/{trend_id}/direct-edit")
+async def direct_edit_trend_endpoint(trend_id: str):
+    try:
+        return await asyncio.to_thread(trend_service.create_direct_edit_episode_from_trend, trend_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 

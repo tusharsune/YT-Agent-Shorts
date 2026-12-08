@@ -86,7 +86,12 @@ def _wrap_html_email(plain_text: str) -> str:
         """
 
 
-def send_notification(subject: str, message: str, html_body: Optional[str] = None) -> Dict[str, Any]:
+def send_notification(
+    subject: str,
+    message: str,
+    html_body: Optional[str] = None,
+    to_email: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Send an email notification using Gmail SMTP, authenticating with
     NOTIFY_EMAIL and NOTIFY_EMAIL_APP_PASSWORD.
@@ -94,6 +99,7 @@ def send_notification(subject: str, message: str, html_body: Optional[str] = Non
     _load_env_vars()
     email_user = os.environ.get("NOTIFY_EMAIL", "").strip()
     email_pass = os.environ.get("NOTIFY_EMAIL_APP_PASSWORD", "").strip()
+    recipient = (to_email or "").strip() or email_user
     smtp_server = os.environ.get("SMTP_SERVER", "smtp.gmail.com").strip() or "smtp.gmail.com"
     smtp_port = _parse_smtp_port(os.environ.get("SMTP_PORT"), 587)
 
@@ -111,7 +117,7 @@ def send_notification(subject: str, message: str, html_body: Optional[str] = Non
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
         msg["From"] = f"YT Shorts <{email_user}>"
-        msg["To"] = email_user
+        msg["To"] = recipient
 
         msg.attach(MIMEText(plain_text, "plain", "utf-8"))
         msg.attach(MIMEText(rendered_html, "html", "utf-8"))
@@ -121,7 +127,7 @@ def send_notification(subject: str, message: str, html_body: Optional[str] = Non
             server.starttls()
             server.ehlo()
             server.login(email_user, clean_pass)
-            server.sendmail(email_user, [email_user], msg.as_string())
+            server.sendmail(email_user, [recipient], msg.as_string())
 
         return {
             "status": "success",
@@ -148,9 +154,10 @@ def send_notification_email(
     subject: str,
     html_content: str,
     text_content: Optional[str] = None,
+    to_email: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send an SMTP notification email preserving both plain-text and HTML parts."""
-    return send_notification(subject, text_content or html_content, html_body=html_content)
+    return send_notification(subject, text_content or html_content, html_body=html_content, to_email=to_email)
 
 
 def send_test_notification() -> Dict[str, Any]:

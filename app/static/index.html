@@ -72,23 +72,68 @@
             Scripts, scene prompts, voice stems, and final cuts — arranged cleanly on one tactile studio board wired directly to your local workspace.
           </p>
 
-          <div class="vault-card">
+          <div class="vault-card" id="auth-vault-card">
             <div class="vault-card-head">
               <div>
-                <h2 style="font-size:1rem;">Creator Vault</h2>
-                <span style="font-size:0.78rem; color:var(--ink-muted);">YT Shorts • Private Studio</span>
+                <h2 id="auth-card-title" style="font-size:1rem;">Studio Access</h2>
+                <span id="auth-card-subtitle" style="font-size:0.78rem; color:var(--ink-muted);">YT Shorts • Email Verification</span>
               </div>
-              <span class="vault-badge"><i></i> Locked</span>
+              <span class="vault-badge" id="auth-card-badge"><i></i> <span id="auth-card-badge-text">Locked</span></span>
             </div>
 
-            <form id="creator-login-form" onsubmit="handleCreatorLogin(event)" style="display:flex; flex-direction:column; gap:12px;">
+            <div id="auth-info-banner" class="vault-info hidden" role="status">
+              <span id="auth-info-text"></span>
+            </div>
+
+            <div id="auth-error-banner" class="vault-err hidden" role="alert">
+              <span id="auth-error-text">Invalid credentials.</span>
+            </div>
+
+            <!-- Default Panel: Email + OTP Only -->
+            <form id="otp-login-form" class="auth-panel" onsubmit="handleOtpLogin(event)">
+              <div class="field">
+                <label for="auth-otp-email">Registered Email</label>
+                <div class="otp-email-row">
+                  <input type="email" id="auth-otp-email" required placeholder="Enter authorized email" autocomplete="email" onkeydown="if(event.key==='Enter'&&!document.getElementById('auth-otp-code').value.trim()){event.preventDefault();requestLoginOtp();}" />
+                  <button type="button" id="auth-btn-send-otp" class="btn btn-secondary otp-send-btn" onclick="requestLoginOtp()">
+                    Send OTP
+                  </button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="auth-otp-code">One-Time Code (OTP)</label>
+                <input
+                  type="text"
+                  id="auth-otp-code"
+                  inputmode="numeric"
+                  pattern="[0-9]{6}"
+                  maxlength="6"
+                  required
+                  placeholder="Enter 6-digit OTP"
+                  autocomplete="one-time-code"
+                />
+              </div>
+
+              <button type="submit" id="auth-btn-otp-login" class="btn btn-primary" style="width:100%; padding:10px 16px;">
+                Unlock Studio
+              </button>
+            </form>
+
+            <!-- Secret Panel: Creator Vault (toggled via coral dot in Episode tracker) -->
+            <form id="creator-login-form" class="auth-panel hidden" onsubmit="handleCreatorLogin(event)">
               <div class="field">
                 <label for="auth-input-username">Secret Username</label>
                 <input type="text" id="auth-input-username" required placeholder="Enter studio username" autocomplete="username" />
               </div>
 
               <div class="field">
-                <label for="auth-input-password">Passcode</label>
+                <div class="vault-pass-head">
+                  <label for="auth-input-password">Passcode</label>
+                  <button type="button" id="auth-btn-forgot" class="vault-link-btn" onclick="handleForgotPasscode()">
+                    Forgot passcode?
+                  </button>
+                </div>
                 <div class="vault-pass-wrap">
                   <input type="password" id="auth-input-password" required placeholder="••••••" autocomplete="current-password" />
                   <button type="button" class="vault-eye" onclick="togglePasswordVisibility()" aria-label="Toggle passcode visibility">
@@ -100,13 +145,31 @@
                 </div>
               </div>
 
-              <div id="auth-error-banner" class="vault-err hidden" role="alert">
-                <span id="auth-error-text">Invalid credentials.</span>
+              <button type="submit" id="auth-btn-login" class="btn btn-primary" style="width:100%; padding:10px 16px;">
+                Unlock Vault
+              </button>
+            </form>
+
+            <!-- Email Link Panel: Update Creator Vault Passcode -->
+            <form id="reset-pass-form" class="auth-panel hidden" onsubmit="handleResetPasswordSubmit(event)">
+              <div class="field">
+                <label for="auth-reset-pass-1">New Passcode</label>
+                <input type="password" id="auth-reset-pass-1" minlength="4" required placeholder="Enter new passcode" autocomplete="new-password" />
               </div>
 
-              <button type="submit" id="auth-btn-login" class="btn btn-primary" style="width:100%; padding:10px 16px;">
-                Unlock Studio
-              </button>
+              <div class="field">
+                <label for="auth-reset-pass-2">Confirm Passcode</label>
+                <input type="password" id="auth-reset-pass-2" minlength="4" required placeholder="Re-enter new passcode" autocomplete="new-password" />
+              </div>
+
+              <div style="display:flex; gap:8px;">
+                <button type="submit" id="auth-btn-reset-save" class="btn btn-primary" style="flex:1; padding:10px 16px;">
+                  Update Passcode
+                </button>
+                <button type="button" class="btn btn-secondary" onclick="exitResetPasswordMode()">
+                  Back
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -150,7 +213,7 @@
                 <li class="d"></li>
                 <li class="d"></li>
                 <li class="d"></li>
-                <li class="c"></li>
+                <li class="c"><button type="button" id="secret-vault-toggle" class="secret-dot-hit" tabindex="-1" aria-label="Stage marker" onclick="toggleSecretVaultMode(event)"></button></li>
                 <li></li>
                 <li></li>
               </ul>
@@ -169,7 +232,16 @@
   </div>
 
   <!-- Pegboard Ripple Transition Overlay -->
-  <div id="handoff" class="handoff" aria-hidden="true"></div>
+  <div id="handoff" class="handoff" aria-hidden="true">
+    <div id="handoff-grid" class="handoff-grid"></div>
+    <div class="handoff-status">
+      <div class="handoff-status-head">
+        <span class="handoff-dot"></span>
+        <span id="handoff-status-text">Unlocking YT Shorts Studio...</span>
+      </div>
+      <div class="handoff-bar"><span id="handoff-bar-fill"></span></div>
+    </div>
+  </div>
 
   <!-- ================= PROTECTED STUDIO WORKSPACE ================= -->
   <div id="dashboard-root" class="hidden">
@@ -308,7 +380,7 @@
         <h2 id="create-modal-title" style="font-size:1.15rem;">Start New Video or Short</h2>
         <button type="button" class="btn btn-small" onclick="closeCreateEpisodeModal()">Close</button>
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); font-size:0.82rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); font-size:0.82rem;">
         <span style="color:var(--ink-muted);">Want a quick idea? Tap Suggest Idea or type your own below.</span>
         <button type="button" class="btn btn-small" onclick="autoFillNewEpisodeIdea()">Suggest Idea</button>
       </div>
@@ -384,7 +456,7 @@
       <p id="modal-date-ep-title" style="font-weight:700; font-size:0.92rem;">Episode Title</p>
       <form id="assign-date-form" onsubmit="submitAssignDate(event)" style="display:flex; flex-direction:column; gap:12px;">
         <input type="hidden" id="modal-date-ep-id" />
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+        <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
           <div class="field">
             <label for="modal-date-input">Release Date</label>
             <input type="date" id="modal-date-input" required oninput="validateScheduleModalInputs()" />
@@ -450,18 +522,39 @@
             <div class="studio-preview-stage" id="studio-preview-stage">
               <video id="studio-edit-video" controls playsinline preload="metadata"></video>
               <div id="studio-live-text-overlay" class="studio-live-overlay hidden" aria-hidden="true"></div>
-              <div id="studio-video-loader" class="stage-loader hidden">
-                <span class="ui-spinner"></span>
-                <span id="studio-video-loader-text">Rendering edits...</span>
+              <img id="studio-live-logo-overlay" class="studio-live-logo hidden" alt="" aria-hidden="true" />
+              <div id="studio-video-loader" class="stage-loader is-pct-loader hidden">
+                <span id="studio-video-loader-spin" class="ui-spinner hidden"></span>
+                <div id="studio-video-loader-ring-wrap" class="pct-ring-wrap">
+                  <svg class="pct-ring-svg" viewBox="0 0 48 48" aria-hidden="true">
+                    <circle class="pct-ring-track" cx="24" cy="24" r="20" />
+                    <circle id="studio-video-loader-ring" class="pct-ring-fill" cx="24" cy="24" r="20" style="stroke-dashoffset:124.4" />
+                  </svg>
+                  <span id="studio-video-loader-pct" class="pct-ring-value">1%</span>
+                </div>
+                <span id="studio-video-loader-text" class="stage-loader-title">Rendering edits...</span>
+                <div id="studio-video-loader-bar-wrap" class="stage-loader-bar">
+                  <span id="studio-video-loader-bar" style="width:1%"></span>
+                </div>
               </div>
               <div id="studio-edit-video-empty" class="tracker-video-empty hidden" style="padding:20px;">
                 <strong>No Video Built Yet</strong>
-                <span>Create the video first, then fine-tune crop, colors, text, cuts &amp; audio here.</span>
+                <span>Assemble the video first, or upload any MP4/MOV clip directly to start editing.</span>
+                <label class="btn btn-primary btn-small" style="margin-top:8px; cursor:pointer;">
+                  Upload Video Clip
+                  <input type="file" accept=".mp4,.mov,.webm,.mkv" class="hidden" onchange="if(this.files[0]) uploadStudioSourceClip(this.files[0]); this.value='';" />
+                </label>
               </div>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.76rem; color:var(--ink-muted);">
               <span id="studio-preview-badge">9:16 Live Preview (1.00x)</span>
-              <span id="studio-video-time-readout" style="font-family:var(--font-mono);">0.0s</span>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="studio-video-time-readout" style="font-family:var(--font-mono);">0.0s</span>
+                <label class="btn btn-small" style="margin:0; cursor:pointer;" title="Replace video source with a local MP4/MOV clip">
+                  Replace Clip
+                  <input type="file" accept=".mp4,.mov,.webm,.mkv" class="hidden" onchange="if(this.files[0]) uploadStudioSourceClip(this.files[0]); this.value='';" />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -482,7 +575,7 @@
                   <strong>Format, Rotate &amp; Mirror</strong>
                   <span style="font-size:0.75rem; color:var(--ink-muted);">Switch Shorts / Widescreen</span>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                <div class="studio-grid-3">
                   <div class="field">
                     <label for="ed-aspect">Aspect Ratio</label>
                     <select id="ed-aspect" onchange="onStudioControlPreview()">
@@ -516,14 +609,26 @@
 
               <div class="studio-section">
                 <div class="studio-section-head">
-                  <strong>Zoom &amp; Focus Position</strong>
+                  <strong>Zoom, Focus &amp; Motion Animation</strong>
                   <span id="studio-zoom-label" class="spec-chip">1.00x (Fit)</span>
                 </div>
-                <div class="field">
-                  <label for="ed-zoom">Zoom Scale (0.70x Out · 1.00x Fit · 1.70x In)</label>
-                  <input type="range" id="ed-zoom" min="0.70" max="1.70" step="0.05" value="1.00" oninput="onStudioControlPreview()" />
+                <div class="studio-grid-2">
+                  <div class="field">
+                    <label for="ed-zoom">Zoom Scale (0.70x Out · 1.00x Fit · 1.70x In)</label>
+                    <input type="range" id="ed-zoom" min="0.70" max="1.70" step="0.05" value="1.00" oninput="onStudioControlPreview()" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-motion-effect">Camera Animation / Motion</label>
+                    <select id="ed-motion-effect" onchange="onStudioControlPreview()">
+                      <option value="none" selected>Static Frame</option>
+                      <option value="ken_burns_in">Smooth Push-In (Ken Burns)</option>
+                      <option value="ken_burns_out">Reveal Pull-Out</option>
+                      <option value="pulse_beat">Beat Pulse Bounce</option>
+                      <option value="handheld">Handheld Sway</option>
+                    </select>
+                  </div>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="studio-grid-2">
                   <div class="field">
                     <label for="ed-pan-x">Left / Right Focus (<span id="ed-pan-x-val">0%</span>)</label>
                     <input type="range" id="ed-pan-x" min="-100" max="100" step="5" value="0" oninput="onStudioControlPreview()" />
@@ -540,7 +645,7 @@
                   <strong>Video Trim &amp; Speed</strong>
                   <span style="font-size:0.75rem; color:var(--ink-muted);">Play video on left to mark time</span>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                <div class="studio-grid-3">
                   <div class="field">
                     <label for="ed-trim-start">Start At (sec)</label>
                     <div style="display:flex; gap:6px;">
@@ -556,14 +661,17 @@
                     </div>
                   </div>
                   <div class="field">
-                    <label for="ed-speed">Speed</label>
+                    <label for="ed-speed">Speed (Video + Voice)</label>
                     <select id="ed-speed" onchange="onStudioControlPreview()">
+                      <option value="0.50">0.50x Ultra Slow-Mo</option>
                       <option value="0.75">0.75x Slow-Mo</option>
                       <option value="0.90">0.90x Gentle</option>
                       <option value="1.00" selected>1.00x Normal</option>
-                      <option value="1.10">1.10x Snappy</option>
-                      <option value="1.25">1.25x Fast</option>
-                      <option value="1.50">1.50x Hyper</option>
+                      <option value="1.15">1.15x Snappy Shorts</option>
+                      <option value="1.35">1.35x Fast Energy</option>
+                      <option value="1.60">1.60x Hyper</option>
+                      <option value="2.00">2.00x Rabbit Motion</option>
+                      <option value="2.50">2.50x Super Rabbit</option>
                     </select>
                   </div>
                 </div>
@@ -577,7 +685,7 @@
                   <strong>Color Look &amp; Picture Polish</strong>
                   <span style="font-size:0.75rem; color:var(--ink-muted);">Instant color grading</span>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="studio-grid-2">
                   <div class="field">
                     <label for="ed-color">Color Preset</label>
                     <select id="ed-color" onchange="onStudioControlPreview()">
@@ -594,7 +702,7 @@
                     <input type="range" id="ed-brightness" min="-0.30" max="0.30" step="0.02" value="0" oninput="onStudioControlPreview()" />
                   </div>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="studio-grid-2">
                   <div class="field">
                     <label for="ed-contrast">Contrast (<span id="ed-contrast-val">100%</span>)</label>
                     <input type="range" id="ed-contrast" min="0.70" max="1.50" step="0.02" value="1.00" oninput="onStudioControlPreview()" />
@@ -621,7 +729,7 @@
                   <label for="ed-overlay-text">Text Overlay (blank = no text)</label>
                   <input type="text" id="ed-overlay-text" maxlength="120" placeholder="e.g. WAIT FOR THE END..." oninput="onStudioControlPreview()" />
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                <div class="studio-grid-3">
                   <div class="field">
                     <label for="ed-overlay-pos">Position</label>
                     <select id="ed-overlay-pos" onchange="onStudioControlPreview()">
@@ -643,7 +751,7 @@
                     <input type="range" id="ed-overlay-size" min="32" max="96" step="2" value="58" oninput="onStudioControlPreview()" />
                   </div>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="studio-grid-2">
                   <div class="field">
                     <label for="ed-overlay-start">Show From (sec)</label>
                     <input type="number" id="ed-overlay-start" min="0" step="0.1" value="0" />
@@ -651,6 +759,43 @@
                   <div class="field">
                     <label for="ed-overlay-end">Hide At (sec, blank = whole video)</label>
                     <input type="number" id="ed-overlay-end" min="0.3" step="0.1" placeholder="Full video" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Channel Logo / Watermark</strong>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span id="studio-logo-status-chip" class="spec-chip">No logo</span>
+                    <label class="btn btn-small" style="margin:0; cursor:pointer;">
+                      Upload Logo
+                      <input type="file" accept=".png,.webp,.jpg,.jpeg" class="hidden" onchange="if(this.files[0]) uploadStudioChannelLogo(this.files[0]); this.value='';" />
+                    </label>
+                    <button type="button" id="btn-clear-channel-logo" class="link-btn danger hidden" onclick="clearStudioChannelLogo()">Remove</button>
+                  </div>
+                </div>
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; cursor:pointer;">
+                  <input type="checkbox" id="ed-logo-enabled" onchange="onStudioControlPreview()" /> Show Channel Logo on This Video
+                </label>
+                <div class="studio-grid-3">
+                  <div class="field">
+                    <label for="ed-logo-pos">Position</label>
+                    <select id="ed-logo-pos" onchange="onStudioControlPreview()">
+                      <option value="top-right" selected>Top Right</option>
+                      <option value="top-left">Top Left</option>
+                      <option value="bottom-right">Bottom Right</option>
+                      <option value="bottom-left">Bottom Left</option>
+                      <option value="center">Center</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-logo-size">Size (<span id="ed-logo-size-val">16%</span>)</label>
+                    <input type="range" id="ed-logo-size" min="8" max="35" step="1" value="16" oninput="onStudioControlPreview()" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-logo-opacity">Opacity (<span id="ed-logo-opacity-val">88%</span>)</label>
+                    <input type="range" id="ed-logo-opacity" min="0.15" max="1.0" step="0.05" value="0.88" oninput="onStudioControlPreview()" />
                   </div>
                 </div>
               </div>
@@ -669,28 +814,32 @@
                     </label>
                   </div>
                 </div>
-                <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
-                  <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; cursor:pointer;">
-                    <input type="checkbox" id="ed-voice-eq" /> Crisp Voice Clarity Boost (Removes low rumble)
-                  </label>
+                <div class="field">
+                  <label for="ed-voice-effect">Original Voice Effect &amp; Pitch</label>
+                  <select id="ed-voice-effect">
+                    <option value="none" selected>Natural Original Voice</option>
+                    <option value="clean">Crisp Studio Clarity (Noise Trim)</option>
+                    <option value="rabbit">Rabbit / Fun High Pitch Voice</option>
+                    <option value="deep">Deep Narrator Pitch Voice</option>
+                  </select>
                 </div>
                 <div id="studio-music-preview-wrap" class="hidden" style="display:flex; flex-direction:column; gap:6px;">
                   <audio id="studio-edit-audio" class="tracker-music-player" controls preload="metadata"></audio>
                   <span id="studio-audio-live-note" style="font-size:0.74rem; color:var(--teal); font-weight:600;">Live Mix Preview active — press Play on video or audio and adjust sliders in real time!</span>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="studio-grid-2">
                   <div class="field">
-                    <label for="ed-voice-vol">Voiceover Volume (<span id="ed-voice-vol-val">100%</span>)</label>
+                    <label for="ed-voice-vol">Voice / Clip Volume (<span id="ed-voice-vol-val">100%</span>)</label>
                     <div style="display:flex; gap:8px; align-items:center;">
-                      <input type="range" id="ed-voice-vol" min="0" max="1.6" step="0.01" value="1.0" oninput="onStudioVoicePctSync('slider')" style="flex:1;" />
-                      <input type="number" id="ed-voice-vol-pct" min="0" max="160" step="1" value="100" oninput="onStudioVoicePctSync('num')" style="width:66px; text-align:right; font-family:var(--font-mono); font-size:0.8rem;" title="Exact voiceover %" />
+                      <input type="range" id="ed-voice-vol" min="0" max="1.6" step="0.01" value="1.0" oninput="onStudioVoicePctSync('slider')" style="flex:1; min-width:0;" />
+                      <input type="number" id="ed-voice-vol-pct" class="studio-pct-num" min="0" max="160" step="1" value="100" oninput="onStudioVoicePctSync('num')" style="width:64px; flex:none; text-align:right; font-family:var(--font-mono); font-size:0.8rem;" title="Exact voiceover %" />
                     </div>
                   </div>
                   <div class="field" id="studio-music-vol-field">
                     <label for="ed-music-vol">Music Track Volume (<span id="ed-music-vol-val">22%</span>)</label>
                     <div style="display:flex; gap:8px; align-items:center;">
-                      <input type="range" id="ed-music-vol" min="0" max="1.0" step="0.01" value="0.22" oninput="onStudioMusicPctSync('slider')" style="flex:1;" />
-                      <input type="number" id="ed-music-vol-pct" min="0" max="100" step="1" value="22" oninput="onStudioMusicPctSync('num')" style="width:66px; text-align:right; font-family:var(--font-mono); font-size:0.8rem;" title="Exact music %" />
+                      <input type="range" id="ed-music-vol" min="0" max="1.0" step="0.01" value="0.22" oninput="onStudioMusicPctSync('slider')" style="flex:1; min-width:0;" />
+                      <input type="number" id="ed-music-vol-pct" class="studio-pct-num" min="0" max="100" step="1" value="22" oninput="onStudioMusicPctSync('num')" style="width:64px; flex:none; text-align:right; font-family:var(--font-mono); font-size:0.8rem;" title="Exact music %" />
                     </div>
                   </div>
                 </div>
@@ -710,7 +859,7 @@
                   <strong>Music Audio Cut &amp; Tail Fade</strong>
                   <span style="font-size:0.75rem; color:var(--ink-muted);">Slice exact chorus/drop from song</span>
                 </div>
-                <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                <div class="studio-grid-3">
                   <div class="field">
                     <label for="ed-music-start">Music Cut Start (sec)</label>
                     <div style="display:flex; gap:5px;">
@@ -759,7 +908,7 @@
           <label for="edit-ep-angle">Angle</label>
           <input type="text" id="edit-ep-angle" required />
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+        <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
           <div class="field">
             <label for="edit-ep-duration">Target Duration</label>
             <input type="text" id="edit-ep-duration" />

@@ -46,7 +46,9 @@ const state = {
   lastZipReceipt: null,
   lastAssemblyResult: {},
   assemblingEpId: null,
+  assemblyProgress: {},
   remixingEpId: null,
+  channelLogo: { has_logo: false, filename: null, logo_url: null, version: null },
   activeModal: null,
   pendingRequests: 0,
   loaderMessages: [],
@@ -473,7 +475,7 @@ async function apiJson(url, options = {}) {
     } else {
       data = await res.text();
     }
-    if (res.status === 401 && !url.includes('/api/auth/login')) {
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
       _invalidateApiCache();
       _lockStudioOnAuthFailure();
     }
@@ -683,45 +685,323 @@ function initStageTilt() {
 
 function runHandoffRipple(onComplete) {
   const handoff = document.getElementById('handoff');
+  const grid = document.getElementById('handoff-grid');
+  const statusTxt = document.getElementById('handoff-status-text');
+  const barFill = document.getElementById('handoff-bar-fill');
   const stage = document.getElementById('welcome-stage');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (!handoff || reduced) {
+  if (!handoff || !grid || reduced) {
     onComplete();
     return;
   }
 
   if (stage) stage.classList.add('flat');
-  const cols = Math.ceil(window.innerWidth / 76) + 1;
-  const rows = Math.ceil(window.innerHeight / 76) + 1;
-  handoff.style.gridTemplateColumns = `repeat(${cols}, 64px)`;
-  handoff.style.gap = '12px';
-  handoff.innerHTML = '';
+  const cellStep = 84;
+  const cols = Math.ceil(window.innerWidth / cellStep) + 1;
+  const rows = Math.ceil(window.innerHeight / cellStep) + 1;
+  grid.style.gridTemplateColumns = `repeat(${cols}, 72px)`;
+  grid.style.gap = '12px';
+  handoff.classList.remove('fill', 'fade-out');
+  grid.innerHTML = '';
+  if (statusTxt) statusTxt.textContent = 'Unlocking YT Shorts Studio...';
+  if (barFill) barFill.style.width = '0%';
 
-  const centerR = rows / 2;
-  const centerC = cols / 2;
+  const centerR = (rows - 1) / 2;
+  const centerC = (cols - 1) / 2;
+  const maxDist = Math.max(1, Math.hypot(centerR, centerC));
+  const frag = document.createDocumentFragment();
+  let maxDelay = 0;
+
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const dot = document.createElement('span');
       dot.className = 'hp';
       const dist = Math.hypot(r - centerR, c - centerC);
-      dot.style.setProperty('--d', `${Math.round(dist * 28)}ms`);
-      handoff.appendChild(dot);
+      const delay = Math.round((dist / maxDist) * 680);
+      if (delay > maxDelay) maxDelay = delay;
+      dot.style.setProperty('--d', `${delay}ms`);
+      frag.appendChild(dot);
     }
   }
 
+  grid.appendChild(frag);
   handoff.classList.add('on');
-  setTimeout(() => { handoff.classList.add('fill'); }, 300);
+
+  requestAnimationFrame(() => {
+    if (barFill) barFill.style.width = '68%';
+  });
+
+  setTimeout(() => {
+    handoff.classList.add('fill');
+  }, 560);
+
+  setTimeout(() => {
+    if (statusTxt) statusTxt.textContent = 'Preparing your workspace...';
+    if (barFill) barFill.style.width = '100%';
+  }, 1050);
+
+  const swapAt = Math.max(1550, maxDelay + 900);
   setTimeout(() => {
     onComplete();
-    handoff.classList.remove('on', 'fill');
-    handoff.innerHTML = '';
-    if (stage) stage.classList.remove('flat');
-  }, 560);
+    setTimeout(() => {
+      requestAnimationFrame(() => {
+        handoff.classList.add('fade-out');
+        setTimeout(() => {
+          handoff.classList.remove('on', 'fill', 'fade-out');
+          grid.innerHTML = '';
+          if (barFill) barFill.style.width = '0%';
+          if (stage) stage.classList.remove('flat');
+        }, 560);
+      });
+    }, 220);
+  }, swapAt);
 }
 
 /* =========================================================
-   AUTHENTICATION (SECRET CREATOR VAULT)
+   AUTHENTICATION (EMAIL OTP + SECRET CREATOR VAULT)
    ========================================================= */
+
+const _authUiState = {
+  mode: 'otp',
+  otpCooldownTimer: null,
+  resetToken: ''
+};
+
+function _clearAuthBanners() {
+  document.getElementById('auth-error-banner')?.classList.add('hidden');
+  document.getElementById('auth-info-banner')?.classList.add('hidden');
+}
+
+function _showAuthError(msg) {
+  const errEl = document.getElementById('auth-error-banner');
+  const errTxt = document.getElementById('auth-error-text');
+  document.getElementById('auth-info-banner')?.classList.add('hidden');
+  if (errEl && errTxt) {
+    errTxt.textContent = msg || 'Authentication failed.';
+    errEl.classList.remove('hidden');
+  }
+}
+
+function _showAuthInfo(msg) {
+  const infoEl = document.getElementById('auth-info-banner');
+  const infoTxt = document.getElementById('auth-info-text');
+  document.getElementById('auth-error-banner')?.classList.add('hidden');
+  if (infoEl && infoTxt) {
+    infoTxt.textContent = msg || '';
+    infoEl.classList.remove('hidden');
+  }
+}
+
+function setAuthLoginMode(mode, preserveBanner = false) {
+  _authUiState.mode = mode;
+  if (!preserveBanner) _clearAuthBanners();
+
+  const otpForm = document.getElementById('otp-login-form');
+  const vaultForm = document.getElementById('creator-login-form');
+  const resetForm = document.getElementById('reset-pass-form');
+  const titleEl = document.getElementById('auth-card-title');
+  const subEl = document.getElementById('auth-card-subtitle');
+  const badgeEl = document.getElementById('auth-card-badge-text');
+
+  otpForm?.classList.toggle('hidden', mode !== 'otp');
+  vaultForm?.classList.toggle('hidden', mode !== 'vault');
+  resetForm?.classList.toggle('hidden', mode !== 'reset');
+
+  if (mode === 'vault') {
+    if (titleEl) titleEl.textContent = 'Creator Vault';
+    if (subEl) subEl.textContent = 'YT Shorts • Private Studio';
+    if (badgeEl) badgeEl.textContent = 'Vault';
+  } else if (mode === 'reset') {
+    if (titleEl) titleEl.textContent = 'Update Passcode';
+    if (subEl) subEl.textContent = 'YT Shorts • Vault Recovery';
+    if (badgeEl) badgeEl.textContent = 'Reset';
+  } else {
+    if (titleEl) titleEl.textContent = 'Studio Access';
+    if (subEl) subEl.textContent = 'YT Shorts • Email Verification';
+    if (badgeEl) badgeEl.textContent = 'Locked';
+  }
+}
+
+function toggleSecretVaultMode(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  const nextMode = _authUiState.mode === 'vault' ? 'otp' : 'vault';
+  setAuthLoginMode(nextMode);
+  if (nextMode === 'vault') {
+    setTimeout(() => document.getElementById('auth-input-username')?.focus(), 40);
+  } else {
+    setTimeout(() => document.getElementById('auth-otp-email')?.focus(), 40);
+  }
+}
+
+function _startOtpCooldown(seconds = 25) {
+  const btn = document.getElementById('auth-btn-send-otp');
+  if (!btn) return;
+  clearInterval(_authUiState.otpCooldownTimer);
+  let left = seconds;
+  btn.disabled = true;
+  btn.textContent = `Resend (${left}s)`;
+  _authUiState.otpCooldownTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(_authUiState.otpCooldownTimer);
+      btn.disabled = false;
+      btn.textContent = 'Resend OTP';
+    } else {
+      btn.textContent = `Resend (${left}s)`;
+    }
+  }, 1000);
+}
+
+async function requestLoginOtp() {
+  const emailEl = document.getElementById('auth-otp-email');
+  const sendBtn = document.getElementById('auth-btn-send-otp');
+  const email = (emailEl?.value || '').trim();
+  if (!email) {
+    _showAuthError('Enter your registered email first.');
+    emailEl?.focus();
+    return;
+  }
+  _clearAuthBanners();
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'Sending...';
+  }
+  try {
+    const res = await apiJson('/api/auth/otp/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email })
+    });
+    _showAuthInfo(res.message || '6-digit OTP sent to your email.');
+    _startOtpCooldown(25);
+    setTimeout(() => document.getElementById('auth-otp-code')?.focus(), 50);
+  } catch (err) {
+    _showAuthError(err.message || 'Could not send OTP.');
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'Send OTP';
+    }
+  }
+}
+
+async function handleOtpLogin(e) {
+  e.preventDefault();
+  const email = (document.getElementById('auth-otp-email')?.value || '').trim();
+  const otp = (document.getElementById('auth-otp-code')?.value || '').trim();
+  const btn = document.getElementById('auth-btn-otp-login');
+
+  _clearAuthBanners();
+  if (btn) { btn.disabled = true; btn.textContent = 'Verifying...'; }
+
+  try {
+    const res = await apiJson('/api/auth/otp/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, otp })
+    });
+    const session = {
+      ...(res.user || { name: 'Studio Producer', role: 'Executive Producer' }),
+      token: res.token || ''
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    state.currentUser = session;
+    runHandoffRipple(() => {
+      enterDashboard(session);
+    });
+  } catch (err) {
+    _showAuthError(err.message || 'Invalid or expired OTP.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Unlock Studio'; }
+  }
+}
+
+async function handleForgotPasscode() {
+  const btn = document.getElementById('auth-btn-forgot');
+  _clearAuthBanners();
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Sending link...';
+  }
+  try {
+    const res = await apiJson('/api/auth/forgot-password', {
+      method: 'POST'
+    });
+    _showAuthInfo(res.message || 'Passcode update link sent to your registered email.');
+  } catch (err) {
+    _showAuthError(err.message || 'Could not send passcode reset email.');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Forgot passcode?';
+    }
+  }
+}
+
+function exitResetPasswordMode() {
+  _authUiState.resetToken = '';
+  try {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('reset_token');
+    window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+  } catch {}
+  setAuthLoginMode('vault');
+}
+
+async function handleResetPasswordSubmit(e) {
+  e.preventDefault();
+  const p1 = (document.getElementById('auth-reset-pass-1')?.value || '').trim();
+  const p2 = (document.getElementById('auth-reset-pass-2')?.value || '').trim();
+  const btn = document.getElementById('auth-btn-reset-save');
+
+  _clearAuthBanners();
+  if (p1.length < 4) {
+    _showAuthError('Passcode must be at least 4 characters.');
+    return;
+  }
+  if (p1 !== p2) {
+    _showAuthError('Passcodes do not match.');
+    return;
+  }
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Updating...'; }
+  try {
+    const res = await apiJson('/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: _authUiState.resetToken, new_password: p1 })
+    });
+    document.getElementById('auth-reset-pass-1').value = '';
+    document.getElementById('auth-reset-pass-2').value = '';
+    exitResetPasswordMode();
+    _showAuthInfo(res.message || 'Passcode updated! Unlock with your new passcode.');
+  } catch (err) {
+    _showAuthError(err.message || 'Could not update passcode.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Update Passcode'; }
+  }
+}
+
+async function initAuthResetLinkCheck() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const token = (params.get('reset_token') || '').trim();
+    if (!token) return;
+
+    const check = await apiJson(`/api/auth/reset-password/verify?token=${encodeURIComponent(token)}`, { silentLoader: true });
+    if (check && check.valid) {
+      _authUiState.resetToken = token;
+      document.getElementById('dashboard-root')?.classList.add('hidden');
+      document.getElementById('auth-portal')?.classList.remove('hidden');
+      setAuthLoginMode('reset');
+    } else {
+      setAuthLoginMode('vault');
+      _showAuthError('This passcode reset link has expired or was already used.');
+    }
+  } catch {}
+}
 
 function togglePasswordVisibility() {
   const inp = document.getElementById('auth-input-password');
@@ -733,13 +1013,11 @@ async function handleCreatorLogin(e) {
   e.preventDefault();
   const userEl = document.getElementById('auth-input-username');
   const passEl = document.getElementById('auth-input-password');
-  const errEl = document.getElementById('auth-error-banner');
-  const errTxt = document.getElementById('auth-error-text');
   const btn = document.getElementById('auth-btn-login');
 
   const username = (userEl?.value || '').trim();
   const password = passEl?.value || '';
-  if (errEl) errEl.classList.add('hidden');
+  _clearAuthBanners();
   if (btn) { btn.disabled = true; btn.textContent = 'Unlocking...'; }
 
   try {
@@ -758,12 +1036,9 @@ async function handleCreatorLogin(e) {
       enterDashboard(session);
     });
   } catch (err) {
-    if (errEl && errTxt) {
-      errTxt.textContent = err.message || 'Invalid studio credentials.';
-      errEl.classList.remove('hidden');
-    }
+    _showAuthError(err.message || 'Invalid studio credentials.');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Unlock Studio'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Unlock Vault'; }
   }
 }
 
@@ -794,8 +1069,11 @@ function _lockStudioOnAuthFailure() {
     closeTopOpenModal(true);
     document.getElementById('dashboard-root')?.classList.add('hidden');
     document.getElementById('auth-portal')?.classList.remove('hidden');
+    setAuthLoginMode('otp');
     const passEl = document.getElementById('auth-input-password');
+    const otpEl = document.getElementById('auth-otp-code');
     if (passEl) passEl.value = '';
+    if (otpEl) otpEl.value = '';
     initHoleCanvas();
     initStageTilt();
     showToast('Session expired — please unlock studio', 'warn');
@@ -814,8 +1092,11 @@ function handleSignOut() {
   closeTopOpenModal(true);
   document.getElementById('dashboard-root')?.classList.add('hidden');
   document.getElementById('auth-portal')?.classList.remove('hidden');
+  setAuthLoginMode('otp');
   const passEl = document.getElementById('auth-input-password');
+  const otpEl = document.getElementById('auth-otp-code');
   if (passEl) passEl.value = '';
+  if (otpEl) otpEl.value = '';
   initHoleCanvas();
   initStageTilt();
   showToast('Studio locked');
@@ -1353,7 +1634,7 @@ async function renderTrendRadar(container, skipFetch = false) {
               <label for="tr-title-input">Trend Name / Hook Idea</label>
               <input type="text" id="tr-title-input" placeholder="e.g. Village Batman walking in slow-mo with Sajaan Sajaan vibe" />
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
               <div class="field">
                 <label for="tr-audio-input">Trending Song / Audio Cue</label>
                 <input type="text" id="tr-audio-input" placeholder="e.g. Sajaan Sajaan remix beat" />
@@ -1402,8 +1683,8 @@ async function renderTrendRadar(container, skipFetch = false) {
           </div>
 
           <form onsubmit="addWatchlistChannel(event)" style="display:flex; gap:8px; flex-wrap:wrap;">
-            <input type="text" id="wl-ch-name" placeholder="Name (e.g. Tingman)" style="width:140px;" required />
-            <input type="text" id="wl-ch-url" placeholder="YouTube @handle or channel URL" style="flex:1; min-width:180px;" required />
+            <input type="text" id="wl-ch-name" placeholder="Name (e.g. Tingman)" style="flex:1 1 130px; min-width:0;" required />
+            <input type="text" id="wl-ch-url" placeholder="YouTube @handle or channel URL" style="flex:2 1 160px; min-width:0;" required />
             <button type="submit" class="btn btn-small btn-primary">+ Channel</button>
           </form>
 
@@ -1421,7 +1702,7 @@ async function renderTrendRadar(container, skipFetch = false) {
 
           <div style="border-top:1px solid var(--line); padding-top:12px; margin-top:4px;">
             <form onsubmit="addWatchlistQuery(event)" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-              <input type="text" id="wl-query-input" placeholder="Add niche keyword (e.g. hindi song meme shorts)" style="flex:1; min-width:180px;" required />
+              <input type="text" id="wl-query-input" placeholder="Add niche keyword (e.g. hindi song meme shorts)" style="flex:1 1 160px; min-width:0;" required />
               <button type="submit" class="btn btn-small">+ Search Topic</button>
             </form>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
@@ -1440,7 +1721,7 @@ async function renderTrendRadar(container, skipFetch = false) {
             <h2 style="font-size:1.08rem;">Scanner &amp; Gmail Spike Alerts</h2>
           </div>
           <form onsubmit="saveWatchlistSettings(event)" style="display:flex; flex-direction:column; gap:12px;">
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
               <div class="field">
                 <label for="wl-region">YouTube Region</label>
                 <select id="wl-region">
@@ -1461,7 +1742,7 @@ async function renderTrendRadar(container, skipFetch = false) {
                 </select>
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div class="mob-stack-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
               <div class="field">
                 <label for="wl-min-mult">Viral Threshold (x Normal Views)</label>
                 <input type="number" id="wl-min-mult" step="0.5" min="1.2" max="20" value="${escapeAttr(watchlist.min_multiple ?? 2.0)}" />
@@ -1485,7 +1766,7 @@ async function renderTrendRadar(container, skipFetch = false) {
               <input type="checkbox" id="wl-email-alerts" ${watchlist.email_alerts ? 'checked' : ''} />
               Email me via Gmail SMTP when new breakout spikes appear
             </label>
-            <div style="display:flex; gap:10px; align-items:center;">
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
               <button type="submit" class="btn btn-primary btn-small">Save Radar Settings</button>
               <button type="button" class="btn btn-small" onclick="triggerTrendScan()">Save &amp; Scan Now</button>
             </div>
@@ -1572,11 +1853,17 @@ async function renderTrendRadar(container, skipFetch = false) {
                 <div class="tr-foot">
                   <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                     ${item.url ? `<a class="link-btn" href="${escapeAttr(item.url)}" target="_blank" rel="noopener">Watch ↗</a>` : ''}
+                    ${item.direct_episode_id ? `<button type="button" class="link-btn" data-eid="${escapeAttr(item.direct_episode_id)}" onclick="openDirectEpisodeInStudio(this.dataset.eid)">Open ${escapeHtml(item.direct_episode_id)} (Video) →</button>` : ''}
                     ${item.adapted_episode_id ? `<button type="button" class="link-btn" data-eid="${escapeAttr(item.adapted_episode_id)}" onclick="openScriptByEpisode(this.dataset.eid)">Open ${escapeHtml(item.adapted_episode_id)} →</button>` : ''}
                   </div>
-                  <button type="button" class="btn btn-primary btn-small" data-tid="${escapeAttr(item.id)}" onclick="openAdaptTrendModal(this.dataset.tid)">
-                    ${item.adapted_episode_id ? 'Write Another Version' : 'Turn Into Script →'}
-                  </button>
+                  <div class="tr-foot-acts">
+                    <button type="button" class="btn btn-small" data-tid="${escapeAttr(item.id)}" onclick="startDirectEditFromTrend(this.dataset.tid, this)">
+                      Direct Edit
+                    </button>
+                    <button type="button" class="btn btn-primary btn-small" data-tid="${escapeAttr(item.id)}" onclick="openAdaptTrendModal(this.dataset.tid)">
+                      ${item.adapted_episode_id ? 'Write Another Version' : 'Turn Into Script →'}
+                    </button>
+                  </div>
                 </div>
               </article>
             `;
@@ -1734,6 +2021,68 @@ async function removeTrendItem(trendId) {
   } catch (err) {
     showToast(err.message);
   }
+}
+
+async function startDirectEditFromTrend(trendId, btnEl) {
+  if (!trendId) return;
+  const origLabel = btnEl ? btnEl.textContent : 'Direct Edit';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.classList.add('is-loading');
+    btnEl.textContent = 'Fetching Video...';
+  }
+  try {
+    showToast('Creating Direct Edit project & fetching video...');
+    const res = await apiJson(`/api/trends/${encodeURIComponent(trendId)}/direct-edit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const ep = res?.episode;
+    if (!ep || !ep.id) {
+      throw new Error('Could not create Direct Edit episode');
+    }
+    _invalidateApiCache();
+    delete state.trackerStoryboards[ep.id];
+    const [eps] = await Promise.all([
+      apiJson('/api/episodes?filter=all', { forceNetwork: true }).catch(() => state.episodes),
+      refreshNavBadges()
+    ]);
+    if (Array.isArray(eps)) state.episodes = eps;
+    const tr = (state.trends.items || []).find((x) => x.id === trendId);
+    if (tr) tr.direct_episode_id = ep.id;
+
+    state.expandedTrackerEpIds.add(ep.id);
+    state.toggledTrackerEpIds.add(ep.id);
+    await navigateTo('episode-tracker');
+    await openEditEpisodeModal(ep.id, { tab: 'studio', subtab: 'video' });
+    if (res.downloaded) {
+      showToast(`${ep.id} loaded! Trim, swap song, or add your channel logo.`);
+    } else {
+      showToast(res.download_error || `${ep.id} created — upload your MP4 clip in the editor to start.`, 'warn');
+    }
+  } catch (err) {
+    showToast(`Direct Edit failed: ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.classList.remove('is-loading');
+      btnEl.textContent = origLabel;
+    }
+  }
+}
+
+async function openDirectEpisodeInStudio(epId) {
+  if (!epId) return;
+  _invalidateApiCache();
+  try {
+    const eps = await apiJson('/api/episodes?filter=all', { forceNetwork: true });
+    if (Array.isArray(eps)) state.episodes = eps;
+  } catch {}
+  state.expandedTrackerEpIds.add(epId);
+  state.toggledTrackerEpIds.add(epId);
+  await navigateTo('episode-tracker');
+  await openEditEpisodeModal(epId, { tab: 'studio', subtab: 'video' });
 }
 
 async function addWatchlistChannel(e) {
@@ -2049,7 +2398,7 @@ async function renderPromptQueue(container) {
     const scenes = Array.from(grp.scenesMap.values());
 
     return `
-      <section class="ep-group ${isComplete ? 'is-complete' : ''}">
+      <section id="tracker-ep-${escapeAttr(ep.id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
         <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(grp.episode_id)}" onclick="toggleEpisodeGroup(this.dataset.eid)">
           <div>
             <div class="ep-title-row">
@@ -2543,6 +2892,13 @@ async function renderEpisodeTracker(container) {
   const episodes = await apiJson(`/api/episodes?filter=${encodeURIComponent(filter)}`);
   state.episodes = Array.isArray(episodes) ? episodes : [];
 
+  try {
+    const activeAsm = sessionStorage.getItem('yt_active_assemble_ep');
+    if (activeAsm && state.assemblingEpId !== activeAsm && !_assemblyPollState[activeAsm]) {
+      _resumeAssemblyIfActive(activeAsm);
+    }
+  } catch {}
+
   const searchQ = (state.epTrackerSearch || '').trim().toLowerCase();
   const filtered = searchQ
     ? state.episodes.filter((ep) =>
@@ -2584,7 +2940,7 @@ async function renderEpisodeTracker(container) {
     const curIdx = stageIndexForEpisode(ep);
     const total = Number(ep.total_prompts || 0);
     const done = Number(ep.fulfilled_prompts || 0);
-    const pct = total ? Math.round((done / total) * 100) : 0;
+    const pct = total ? Math.round((done / total) * 100) : (ep.output_file ? 100 : 0);
     const allFulfilled = total > 0 && done >= total;
     const isComplete = allFulfilled || Boolean(ep.output_file);
     const isAssembling = state.assemblingEpId === ep.id;
@@ -2623,8 +2979,11 @@ async function renderEpisodeTracker(container) {
     if (Math.abs(Number(epEdits.zoom ?? 1.0) - 1.0) > 0.01) activeEditTags.push(`Zoom ${Number(epEdits.zoom).toFixed(2)}x`);
     if (Math.abs(Number(epEdits.speed ?? 1.0) - 1.0) > 0.01) activeEditTags.push(`Speed ${Number(epEdits.speed).toFixed(2)}x`);
     if (epEdits.color_preset && epEdits.color_preset !== 'none') activeEditTags.push(`Look: ${epEdits.color_preset}`);
+    if (epEdits.motion_effect && epEdits.motion_effect !== 'none') activeEditTags.push(`Motion FX`);
+    if (epEdits.voice_effect && epEdits.voice_effect !== 'none') activeEditTags.push(`Voice: ${epEdits.voice_effect}`);
     if (Number(epEdits.trim_start || 0) > 0.01 || epEdits.trim_end != null) activeEditTags.push(`Video Cut`);
     if (Number(epEdits.music_start || 0) > 0.01 || epEdits.music_end != null) activeEditTags.push(`Audio Cut`);
+    if (epEdits.logo_enabled) activeEditTags.push(`Channel Logo`);
 
     const bodyHtml = isOpen ? `
       <div class="ep-body" style="background:var(--paper); padding:var(--s4) var(--s5);">
@@ -2637,12 +2996,30 @@ async function renderEpisodeTracker(container) {
 
         <div class="tracker-workbench">
           <div class="tracker-video-box">
-            ${(state.assemblingEpId === ep.id || state.remixingEpId === ep.id) ? `
+            ${state.assemblingEpId === ep.id ? (() => {
+              const prog = state.assemblyProgress[ep.id] || { displayPct: 1, targetPct: 1, stage: 'Preparing scenes...' };
+              const pctVal = Math.max(1, Math.min(100, Math.round(prog.displayPct || 1)));
+              const dashOffset = (125.66 * (1 - pctVal / 100)).toFixed(2);
+              return `
+                <div class="stage-loader is-pct-loader">
+                  <div class="pct-ring-wrap">
+                    <svg class="pct-ring-svg" viewBox="0 0 48 48" aria-hidden="true">
+                      <circle class="pct-ring-track" cx="24" cy="24" r="20" />
+                      <circle id="ep-render-ring-${escapeAttr(ep.id)}" class="pct-ring-fill" cx="24" cy="24" r="20" style="stroke-dashoffset:${dashOffset}" />
+                    </svg>
+                    <span id="ep-render-pct-${escapeAttr(ep.id)}" class="pct-ring-value">${pctVal}%</span>
+                  </div>
+                  <span id="ep-render-stage-${escapeAttr(ep.id)}" class="stage-loader-title">${escapeHtml(prog.stage || 'Creating video...')}</span>
+                  <div class="stage-loader-bar"><span id="ep-render-bar-${escapeAttr(ep.id)}" style="width:${pctVal}%"></span></div>
+                  <span class="stage-loader-meta">Building your MP4...</span>
+                </div>
+              `;
+            })() : (state.remixingEpId === ep.id ? `
               <div class="stage-loader">
                 <span class="ui-spinner"></span>
-                <span>${state.assemblingEpId === ep.id ? 'Assembling video...' : 'Updating audio mix...'}</span>
+                <span>Updating audio mix...</span>
               </div>
-            ` : ''}
+            ` : '')}
             ${vidUrl ? `
               <video id="ep-video-player-${escapeAttr(ep.id)}" controls playsinline preload="metadata" src="${escapeAttr(vidUrl)}"></video>
               <div style="width:100%; padding:8px 10px; background:var(--pine); color:var(--paper); display:flex; justify-content:space-between; align-items:center; font-size:0.76rem;">
@@ -2737,21 +3114,27 @@ async function renderEpisodeTracker(container) {
 
         <div class="ep-actions">
           <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
-            <button type="button" class="btn btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openStoryboardModal(this.dataset.eid)">Preview All Files</button>
-            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="focusEpisodeInQueue(this.dataset.eid)">Prompts &amp; Files</button>
-            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openScriptByEpisode(this.dataset.eid)">Edit Script</button>
-            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openBulkUploadModal(this.dataset.eid)">Upload Files</button>
-            <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openEditEpisodeModal(this.dataset.eid)">Edit Video / Audio</button>
+            ${ep.direct_edit ? `
+              <button type="button" class="btn btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openEditEpisodeModal(this.dataset.eid)">Edit Video, Logo &amp; Music</button>
+            ` : `
+              <button type="button" class="btn btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openStoryboardModal(this.dataset.eid)">Preview All Files</button>
+              <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="focusEpisodeInQueue(this.dataset.eid)">Prompts &amp; Files</button>
+              <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openScriptByEpisode(this.dataset.eid)">Edit Script</button>
+              <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openBulkUploadModal(this.dataset.eid)">Upload Files</button>
+              <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openEditEpisodeModal(this.dataset.eid)">Edit Video / Audio</button>
+            `}
             <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openAssignDateModal(this.dataset.eid)">Schedule</button>
             <button type="button" class="link-btn" data-eid="${escapeAttr(ep.id)}" onclick="openPublishEpisodeModal(this.dataset.eid)">Mark Published</button>
             <button type="button" class="link-btn" style="color:var(--coral);" data-eid="${escapeAttr(ep.id)}" onclick="deleteEpisodeById(this.dataset.eid)">Delete</button>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            ${allFulfilled
+            ${allFulfilled || (ep.direct_edit && ep.output_file)
               ? `<button type="button" class="btn btn-primary btn-small" ${isAssembling ? 'disabled' : ''} data-eid="${escapeAttr(ep.id)}" onclick="triggerEpisodeAssembly(this.dataset.eid)">${isAssembling ? 'Creating Video...' : (ep.output_file ? 'Rebuild Final Video' : 'Create Final Video')}</button>`
               : (done > 0
                   ? `<button type="button" class="btn btn-small" ${isAssembling ? 'disabled' : ''} data-eid="${escapeAttr(ep.id)}" onclick="triggerEpisodeAssembly(this.dataset.eid)">${isAssembling ? 'Creating Video...' : `Build with Available (${done}/${total})`}</button>`
-                  : `<span style="font-size:0.8rem; color:var(--ink-muted);">Upload scene images, videos &amp; voice files to create video</span>`)
+                  : (ep.direct_edit
+                      ? `<button type="button" class="btn btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openEditEpisodeModal(this.dataset.eid)">Upload Clip in Editor</button>`
+                      : `<span style="font-size:0.8rem; color:var(--ink-muted);">Upload scene images, videos &amp; voice files to create video</span>`))
             }
             ${ep.output_file ? `
               <button type="button" class="btn btn-teal btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openYoutubeUploadModal(this.dataset.eid)">Upload to YouTube →</button>
@@ -2763,12 +3146,13 @@ async function renderEpisodeTracker(container) {
     ` : '';
 
     return `
-      <section class="ep-group ${isComplete ? 'is-complete' : ''}">
+      <section id="tracker-ep-${escapeAttr(ep.id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
         <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(ep.id)}" onclick="toggleTrackerEpisode(this.dataset.eid)">
           <div>
             <div class="ep-title-row">
               <h2><span class="code">${escapeHtml(ep.id)}</span>${escapeHtml(ep.title)}</h2>
               <span class="spec-chip">${escapeHtml(ep.stage || 'Draft')}</span>
+              ${ep.direct_edit ? `<span class="spec-chip">Direct Edit</span>` : ''}
               ${ep.output_file ? `<span class="spec-chip" style="border-color:var(--teal);">MP4 Ready</span>` : ''}
             </div>
             <div class="ep-sub">${ep.scheduled_date ? `Scheduled ${escapeHtml(ep.scheduled_date)} · ` : ''}${escapeHtml(ep.target_duration || '45s')} target</div>
@@ -2776,7 +3160,7 @@ async function renderEpisodeTracker(container) {
           <div class="ep-right">
             <div class="ep-prog">
               <div class="ep-prog-text">
-                <span>${done} of ${total} fulfilled</span>
+                <span>${ep.direct_edit ? (ep.output_file ? 'Direct Clip Ready' : 'Upload Clip to Edit') : `${done} of ${total} fulfilled`}</span>
                 <span>${pct}%</span>
               </div>
               <div class="ep-prog-bar"><span style="width:${pct}%"></span></div>
@@ -2872,27 +3256,196 @@ function toggleTrackerEpisode(epId) {
   renderEpisodeTracker(document.getElementById('screen-content'));
 }
 
+const _assemblyPollState = {};
+
+function _clearAssemblyPoll(epId) {
+  const entry = _assemblyPollState[epId];
+  if (!entry) return;
+  clearInterval(entry.animId);
+  clearInterval(entry.pollId);
+  delete _assemblyPollState[epId];
+}
+
+function _patchAssemblyDom(epId) {
+  const prog = state.assemblyProgress[epId];
+  if (!prog) return;
+
+  const pctVal = Math.max(1, Math.min(100, Math.round(prog.displayPct || 1)));
+  const stageEl = document.getElementById(`ep-render-stage-${epId}`);
+  if (stageEl && prog.stage) stageEl.textContent = prog.stage;
+
+  const pctEl = document.getElementById(`ep-render-pct-${epId}`);
+  if (pctEl) pctEl.textContent = `${pctVal}%`;
+
+  const barEl = document.getElementById(`ep-render-bar-${epId}`);
+  if (barEl) barEl.style.width = `${pctVal}%`;
+
+  const ringEl = document.getElementById(`ep-render-ring-${epId}`);
+  if (ringEl) ringEl.style.strokeDashoffset = (125.66 * (1 - pctVal / 100)).toFixed(2);
+}
+
+function _tickAssemblyDisplayPct(epId) {
+  const prog = state.assemblyProgress[epId];
+  if (!prog) return;
+  const target = Math.max(1, Math.min(100, Number(prog.targetPct || 1)));
+  const current = Number(prog.displayPct || 1);
+  if (current < target) {
+    const step = target >= 100 ? Math.max(2, Math.ceil((target - current) / 3)) : 1;
+    prog.displayPct = Math.min(target, current + step);
+  } else {
+    prog.displayPct = Math.max(1, target);
+  }
+  _patchAssemblyDom(epId);
+}
+
+async function _finalizeAssemblyJob(epId, job) {
+  const res = (job && job.result) ? job.result : (job || {});
+  if (res.status === 'ready' || res.output_file) {
+    const curProg = state.assemblyProgress[epId] || { displayPct: 95 };
+    curProg.targetPct = 100;
+    curProg.stage = 'Video ready!';
+    state.assemblyProgress[epId] = curProg;
+    while ((state.assemblyProgress[epId]?.displayPct || 0) < 100) {
+      _tickAssemblyDisplayPct(epId);
+      await new Promise((r) => setTimeout(r, 35));
+    }
+    await new Promise((r) => setTimeout(r, 180));
+  }
+
+  _clearAssemblyPoll(epId);
+  try { sessionStorage.removeItem('yt_active_assemble_ep'); } catch {}
+
+  state.assemblingEpId = null;
+  delete state.assemblyProgress[epId];
+  _invalidateApiCache();
+  delete state.trackerStoryboards[epId];
+
+  if (res.status === 'ready' || res.output_file) {
+    state.lastAssemblyResult[epId] = res;
+    state.renderVersions[epId] = res.output_version || Date.now();
+    showToast(res.message || `Final video ready for ${epId}!`, 'success');
+  } else if (res.status === 'pending_media') {
+    state.lastAssemblyResult[epId] = res;
+    showToast(res.message || 'Upload scene visuals first.', 'warn');
+  } else if (res.status === 'error') {
+    state.lastAssemblyResult[epId] = res;
+    showToast(res.error_detail || res.message || `Assembly failed for ${epId}`, 'error');
+  }
+
+  await Promise.all([
+    refreshNavBadges(),
+    apiJson(`/api/episodes/${encodeURIComponent(epId)}/storyboard`, { silentLoader: true, forceNetwork: true })
+      .then((sb) => { state.trackerStoryboards[epId] = sb; })
+      .catch(() => {})
+  ]);
+
+  if (state.currentRoute === 'episode-tracker') {
+    state.toggledTrackerEpIds.add(epId);
+    state.expandedTrackerEpIds.add(epId);
+    await renderEpisodeTracker(document.getElementById('screen-content'));
+  } else {
+    await renderCurrentRoute();
+  }
+}
+
+function _startAssemblyPolling(epId) {
+  _clearAssemblyPoll(epId);
+  let finalizing = false;
+  const pollOnce = async () => {
+    if (finalizing) return;
+    try {
+      const job = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/assemble/status`, {
+        silentLoader: true,
+        forceNetwork: true
+      });
+      if (!job) return;
+      if (job.status === 'running') {
+        const cur = state.assemblyProgress[epId] || { displayPct: 1, targetPct: 1, stage: 'Preparing scenes...' };
+        const serverPct = Math.max(1, Math.min(99, Number(job.pct || 1)));
+        cur.targetPct = Math.max(cur.targetPct || 1, serverPct);
+        if (job.stage) cur.stage = job.stage;
+        state.assemblyProgress[epId] = cur;
+        _patchAssemblyDom(epId);
+        return;
+      }
+      finalizing = true;
+      await _finalizeAssemblyJob(epId, job);
+    } catch {
+      // Transient network hiccup; keep polling cleanly
+    }
+  };
+
+  _assemblyPollState[epId] = {
+    animId: setInterval(() => _tickAssemblyDisplayPct(epId), 75),
+    pollId: setInterval(pollOnce, 450)
+  };
+  pollOnce();
+}
+
+async function _resumeAssemblyIfActive(epId) {
+  try {
+    const job = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/assemble/status`, {
+      silentLoader: true,
+      forceNetwork: true
+    });
+    if (job && job.status === 'running') {
+      const pct = Math.max(1, Math.min(99, Number(job.pct || 1)));
+      state.assemblingEpId = epId;
+      state.toggledTrackerEpIds.add(epId);
+      state.expandedTrackerEpIds.add(epId);
+      state.assemblyProgress[epId] = {
+        displayPct: pct,
+        targetPct: pct,
+        stage: job.stage || 'Creating video...'
+      };
+      await renderEpisodeTracker(document.getElementById('screen-content'));
+      _startAssemblyPolling(epId);
+    } else {
+      sessionStorage.removeItem('yt_active_assemble_ep');
+    }
+  } catch {}
+}
+
 async function triggerEpisodeAssembly(epId) {
+  if (state.assemblingEpId === epId) return;
   state.assemblingEpId = epId;
   state.toggledTrackerEpIds.add(epId);
   state.expandedTrackerEpIds.add(epId);
+  state.assemblyProgress[epId] = {
+    displayPct: 1,
+    targetPct: 1,
+    stage: 'Inspecting scene files...'
+  };
+  delete state.lastAssemblyResult[epId];
+  try { sessionStorage.setItem('yt_active_assemble_ep', epId); } catch {}
   await renderCurrentRoute();
+
   try {
-    showToast(`Starting video assembly for ${epId}...`);
-    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/assemble`, { method: 'POST' });
-    state.lastAssemblyResult[epId] = res;
-    delete state.trackerStoryboards[epId];
-    if (res.status === 'error') {
-      showToast(res.error_detail || res.message || `Assembly failed for ${epId}`);
-    } else {
-      state.renderVersions[epId] = res.output_version || Date.now();
-      showToast(res.message || `Assembly finished for ${epId}`);
+    const initJob = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/assemble`, {
+      method: 'POST',
+      silentLoader: true
+    });
+    if (initJob && initJob.status !== 'running' && initJob.status !== 'idle') {
+      await _finalizeAssemblyJob(epId, initJob);
+      return;
     }
+    if (initJob) {
+      const p = Math.max(1, Math.min(99, Number(initJob.pct || 1)));
+      state.assemblyProgress[epId] = {
+        displayPct: 1,
+        targetPct: p,
+        stage: initJob.stage || 'Inspecting scene files...'
+      };
+      _patchAssemblyDom(epId);
+    }
+    _startAssemblyPolling(epId);
   } catch (err) {
-    state.lastAssemblyResult[epId] = { status: 'error', message: err.message };
-    showToast(`Assembly blocked: ${err.message}`);
-  } finally {
+    _clearAssemblyPoll(epId);
+    try { sessionStorage.removeItem('yt_active_assemble_ep'); } catch {}
     state.assemblingEpId = null;
+    delete state.assemblyProgress[epId];
+    state.lastAssemblyResult[epId] = { status: 'error', message: err.message };
+    showToast(`Assembly blocked: ${err.message}`, 'error');
     await refreshNavBadges();
     await renderCurrentRoute();
   }
@@ -2967,6 +3520,43 @@ async function uploadEpisodeMusic(epId, file) {
   }
 }
 
+const _cardAudioNodes = new WeakMap();
+const _cardAudioSyncState = {};
+
+function _setCardVideoPreviewGain(epId, targetVoiceRatio, bakedVoiceRatio = 1.0) {
+  const vidEl = document.getElementById(`ep-video-player-${epId}`);
+  if (!vidEl) return;
+  const targetGain = levelRatioToGain(targetVoiceRatio);
+  const bakedGain = Math.max(0.05, levelRatioToGain(bakedVoiceRatio));
+  const relGain = Math.max(0.0, Math.min(3.5, targetGain / bakedGain));
+
+  try {
+    let entry = _cardAudioNodes.get(vidEl);
+    if (!entry) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        const ctx = _studioAudioState.ctx || new AC();
+        _studioAudioState.ctx = ctx;
+        const src = ctx.createMediaElementSource(vidEl);
+        const gain = ctx.createGain();
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        entry = { ctx, gain };
+        _cardAudioNodes.set(vidEl, entry);
+      }
+    }
+    if (entry && entry.ctx && entry.gain) {
+      if (entry.ctx.state === 'suspended') entry.ctx.resume().catch(() => {});
+      entry.gain.gain.setValueAtTime(relGain, entry.ctx.currentTime);
+      vidEl.volume = 1.0;
+      return;
+    }
+  } catch {
+    // Fallback below if AudioContext cannot attach
+  }
+  vidEl.volume = Math.max(0.0, Math.min(1.0, relGain));
+}
+
 function previewCardAudioSliders(epId) {
   const vSlider = document.getElementById(`ep-card-voice-slider-${epId}`);
   const mSlider = document.getElementById(`ep-card-music-slider-${epId}`);
@@ -2976,6 +3566,18 @@ function previewCardAudioSliders(epId) {
   const mBadge = document.getElementById(`ep-card-music-pct-${epId}`);
   if (vBadge) vBadge.textContent = `${Math.round(vVal * 100)}%`;
   if (mBadge) mBadge.textContent = `${Math.round(mVal * 100)}%`;
+
+  const ep = state.episodes.find((x) => x.id === epId);
+  const sb = state.trackerStoryboards[epId];
+  const bakedVoice = Number(sb?.video_edits?.voice_volume ?? ep?.video_edits?.voice_volume ?? 1.0);
+  _setCardVideoPreviewGain(epId, vVal, bakedVoice);
+
+  const sub = document.getElementById(`ep-music-sub-${epId}`);
+  const hasOutput = Boolean(ep?.output_file || sb?.output_file);
+  if (sub && hasOutput) {
+    sub.textContent = `Voice: ${Math.round(vVal * 100)}%${sb?.music_file ? ` · Music: ${Math.round(mVal * 100)}%` : ''} · Previewing live`;
+  }
+
   const player = document.getElementById(`ep-music-player-${epId}`);
   if (player) {
     player.dataset.vol = String(mVal);
@@ -2983,24 +3585,35 @@ function previewCardAudioSliders(epId) {
   }
 }
 
-async function applyCardAudioLevels(epId) {
-  const vSlider = document.getElementById(`ep-card-voice-slider-${epId}`);
-  const mSlider = document.getElementById(`ep-card-music-slider-${epId}`);
-  const voiceVol = Math.max(0.0, Math.min(1.6, Number(vSlider?.value ?? 1.0)));
-  const musicVol = Math.max(0.0, Math.min(1.0, Number(mSlider?.value ?? 0.22)));
+async function _flushCardAudioSync(epId) {
+  const sync = _cardAudioSyncState[epId];
+  if (!sync) return;
+  if (sync.inFlight) {
+    sync.dirty = true;
+    return;
+  }
+
+  sync.inFlight = true;
+  sync.dirty = false;
+  const { voiceVol, musicVol } = sync;
+
   const ep = state.episodes.find((x) => x.id === epId);
   const sb = state.trackerStoryboards[epId];
   const hasOutput = Boolean(ep?.output_file || sb?.output_file);
   const sub = document.getElementById(`ep-music-sub-${epId}`);
-  if (sub) sub.textContent = `Voice: ${Math.round(voiceVol * 100)}% · Music: ${Math.round(musicVol * 100)}% · Syncing video...`;
+  if (sub) {
+    sub.textContent = hasOutput
+      ? `Voice: ${Math.round(voiceVol * 100)}%${sb?.music_file ? ` · Music: ${Math.round(musicVol * 100)}%` : ''} · Saving to MP4...`
+      : `Voice: ${Math.round(voiceVol * 100)}% · Music: ${Math.round(musicVol * 100)}%`;
+  }
 
   try {
     if (hasOutput) {
       const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/edits`, {
         method: 'POST',
+        silentLoader: true,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice_volume: voiceVol, music_volume: musicVol }),
-        loaderLabel: `Syncing audio (${Math.round(voiceVol * 100)}% voice / ${Math.round(musicVol * 100)}% music)...`
+        body: JSON.stringify({ voice_volume: voiceVol, music_volume: musicVol })
       });
       const newVer = res.output_version || Date.now();
       state.renderVersions[epId] = newVer;
@@ -3015,39 +3628,74 @@ async function applyCardAudioLevels(epId) {
         sb.video_edits = res.video_edits || { ...(sb.video_edits || {}), voice_volume: voiceVol };
         sb.output_version = newVer;
       }
-      // Smoothly swap video src in place without wiping the screen or forcing a refresh
-      const vidEl = document.getElementById(`ep-video-player-${epId}`);
-      if (vidEl && res.output_file) {
-        const wasPlaying = !vidEl.paused;
-        const curTime = vidEl.currentTime || 0;
-        vidEl.pause();
-        vidEl.src = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
-        vidEl.load();
-        vidEl.addEventListener('loadedmetadata', () => {
-          try {
-            if (curTime > 0 && curTime < vidEl.duration) vidEl.currentTime = curTime;
-            if (wasPlaying) vidEl.play().catch(() => {});
-          } catch {}
-        }, { once: true });
+
+      if (!sync.dirty) {
+        const vidEl = document.getElementById(`ep-video-player-${epId}`);
+        if (vidEl && res.output_file) {
+          const wasPlaying = !vidEl.paused;
+          const curTime = vidEl.currentTime || 0;
+          vidEl.pause();
+          _setCardVideoPreviewGain(epId, 1.0, 1.0);
+          vidEl.src = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
+          vidEl.load();
+          vidEl.addEventListener('loadedmetadata', () => {
+            try {
+              if (curTime > 0 && curTime < vidEl.duration) vidEl.currentTime = curTime;
+              if (wasPlaying) vidEl.play().catch(() => {});
+            } catch {}
+          }, { once: true });
+        }
+        if (sub) {
+          sub.textContent = `Voice: ${Math.round(voiceVol * 100)}%${sb?.music_file ? ` · Music: ${Math.round(musicVol * 100)}%` : ''} · Saved in MP4`;
+        }
+        showToast(`Saved audio: Voice ${Math.round(voiceVol * 100)}%${sb?.music_file ? ` · Music ${Math.round(musicVol * 100)}%` : ''}`, 'success');
       }
-      if (sub) {
-        sub.textContent = `Voice: ${Math.round(voiceVol * 100)}%${sb?.music_file ? ` · Music: ${Math.round(musicVol * 100)}%` : ''} · Synced with video`;
-      }
-      showToast(`Audio synced: Voice ${Math.round(voiceVol * 100)}% · Music ${Math.round(musicVol * 100)}%`);
     } else {
       await apiJson(`/api/episodes/${encodeURIComponent(epId)}/music/volume`, {
         method: 'PUT',
+        silentLoader: true,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ volume: musicVol })
       });
       if (ep) ep.music_volume = musicVol;
       if (sb) sb.music_volume = musicVol;
       if (sub) sub.textContent = `Voice: ${Math.round(voiceVol * 100)}% · Music: ${Math.round(musicVol * 100)}%`;
-      showToast(`Saved audio levels (will bake on Assemble)`);
+      showToast('Saved audio levels (will bake on Build)');
     }
   } catch (err) {
-    showToast(`Audio sync error: ${err.message}`);
+    showToast(`Audio sync error: ${err.message}`, 'error');
+  } finally {
+    sync.inFlight = false;
+    if (sync.dirty) {
+      await _flushCardAudioSync(epId);
+    }
   }
+}
+
+function applyCardAudioLevels(epId) {
+  const vSlider = document.getElementById(`ep-card-voice-slider-${epId}`);
+  const mSlider = document.getElementById(`ep-card-music-slider-${epId}`);
+  const voiceVol = Math.max(0.0, Math.min(1.6, Number(vSlider?.value ?? 1.0)));
+  const musicVol = Math.max(0.0, Math.min(1.0, Number(mSlider?.value ?? 0.22)));
+
+  previewCardAudioSliders(epId);
+
+  const sync = _cardAudioSyncState[epId] || { timerId: null, inFlight: false, dirty: false, voiceVol, musicVol };
+  sync.voiceVol = voiceVol;
+  sync.musicVol = musicVol;
+  _cardAudioSyncState[epId] = sync;
+
+  const ep = state.episodes.find((x) => x.id === epId);
+  const sb = state.trackerStoryboards[epId];
+  const sub = document.getElementById(`ep-music-sub-${epId}`);
+  if (sub && (ep?.output_file || sb?.output_file)) {
+    sub.textContent = `Voice: ${Math.round(voiceVol * 100)}%${sb?.music_file ? ` · Music: ${Math.round(musicVol * 100)}%` : ''} · Queued to save...`;
+  }
+
+  clearTimeout(sync.timerId);
+  sync.timerId = setTimeout(() => {
+    _flushCardAudioSync(epId);
+  }, 450);
 }
 
 async function updateEpisodeMusicVol(epId, volumeVal) {
@@ -3613,7 +4261,7 @@ async function renderScriptViewer(container) {
               </button>
               ${state.lintExpanded ? `
                 <div class="ss-collapse-body">
-                  <div style="display:grid; grid-template-columns:1.4fr 1fr auto; gap:8px; align-items:center;">
+                  <div class="mob-stack-grid" style="display:grid; grid-template-columns:1.4fr 1fr auto; gap:8px; align-items:center;">
                     <input type="text" id="lint-title-input" placeholder="YouTube Short Title" value="${escapeAttr(lintState.title)}" oninput="updateLintInput('${escapeAttr(active.episode_id)}', 'title', this.value)" />
                     <input type="text" id="lint-thumb-input" placeholder="Thumbnail text (max 3 words)" value="${escapeAttr(lintState.thumb)}" oninput="updateLintInput('${escapeAttr(active.episode_id)}', 'thumb', this.value)" />
                     <button type="button" class="btn btn-small" data-eid="${escapeAttr(active.episode_id)}" onclick="runPackageLintForScript(this.dataset.eid)">Check</button>
@@ -3985,9 +4633,11 @@ async function renderCalendar(container) {
           </div>
         </div>
 
-        <div class="cal-grid ${animCls}">
-          ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
-          ${cells.join('')}
+        <div class="cal-scroll">
+          <div class="cal-grid ${animCls}">
+            ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+            ${cells.join('')}
+          </div>
         </div>
       </div>
 
@@ -4217,7 +4867,11 @@ async function renderPublishLog(container, refreshLive = false) {
     });
 
   const filteredLog = state.publishLog.filter((row) => {
-    if (platFilter !== 'all' && (row.platform || 'YouTube Shorts') !== platFilter) return false;
+    if (platFilter !== 'all') {
+      const pLower = String(row.platform || 'YouTube Shorts').toLowerCase();
+      if (platFilter === 'YouTube Shorts' && !pLower.includes('youtube')) return false;
+      if (platFilter === 'Instagram Reels' && !pLower.includes('instagram')) return false;
+    }
     if (q) {
       const hay = `${row.episode_id || ''} ${row.title || ''} ${row.platform || ''} ${row.date || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -5089,6 +5743,13 @@ const _studioAudioState = {
 };
 
 function _ensureStudioWebAudio() {
+  const vVol = Math.max(0.0, Math.min(1.6, Number(document.getElementById('ed-voice-vol')?.value ?? 1.0)));
+  const vidEl = document.getElementById('studio-edit-video');
+  // Keep native HTMLAudio/HTMLVideo playback unhooked for 0-100% so browsers never mute hardware audio;
+  // only attach Web Audio gain when boosting voiceover above 100% or if already attached.
+  if (!vidEl || (vVol <= 1.02 && !vidEl._waSource)) {
+    return false;
+  }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return false;
   if (!_studioAudioState.ctx) {
@@ -5102,9 +5763,7 @@ function _ensureStudioWebAudio() {
   if (ctx.state === 'suspended') {
     ctx.resume().catch(() => {});
   }
-  const vidEl = document.getElementById('studio-edit-video');
-  const audEl = document.getElementById('studio-edit-audio');
-  if (vidEl && !vidEl._waSource) {
+  if (!vidEl._waSource) {
     try {
       const src = ctx.createMediaElementSource(vidEl);
       const gain = ctx.createGain();
@@ -5112,16 +5771,6 @@ function _ensureStudioWebAudio() {
       gain.connect(ctx.destination);
       vidEl._waSource = src;
       _studioAudioState.vidGain = gain;
-    } catch {}
-  }
-  if (audEl && !audEl._waSource) {
-    try {
-      const src = ctx.createMediaElementSource(audEl);
-      const gain = ctx.createGain();
-      src.connect(gain);
-      gain.connect(ctx.destination);
-      audEl._waSource = src;
-      _studioAudioState.audGain = gain;
     } catch {}
   }
   return true;
@@ -5143,15 +5792,17 @@ function _applyStudioGainsLive() {
   const audEl = document.getElementById('studio-edit-audio');
   const vGain = levelRatioToGain(vVol);
   const mGain = levelRatioToGain(mVol);
-  if (_studioAudioState.vidGain && _studioAudioState.ctx) {
+  if (vidEl && vidEl._waSource && _studioAudioState.vidGain && _studioAudioState.ctx) {
+    if (_studioAudioState.ctx.state === 'suspended') {
+      _studioAudioState.ctx.resume().catch(() => {});
+    }
     _studioAudioState.vidGain.gain.setValueAtTime(vGain, _studioAudioState.ctx.currentTime);
+    vidEl.volume = 1.0;
   } else if (vidEl) {
-    vidEl.volume = Math.min(1.0, vGain);
+    vidEl.volume = Math.max(0.0, Math.min(1.0, vGain));
   }
-  if (_studioAudioState.audGain && _studioAudioState.ctx) {
-    _studioAudioState.audGain.gain.setValueAtTime(mGain, _studioAudioState.ctx.currentTime);
-  } else if (audEl) {
-    audEl.volume = Math.min(1.0, mGain);
+  if (audEl) {
+    audEl.volume = Math.max(0.0, Math.min(1.0, mGain));
   }
 }
 
@@ -5279,10 +5930,29 @@ function switchStudioSubTab(mode) {
   }
 }
 
-function setStudioVideoLoader(show, msg = 'Rendering edits...') {
+function setStudioVideoLoader(show, msg = 'Rendering edits...', pct = null) {
   const el = document.getElementById('studio-video-loader');
   const txt = document.getElementById('studio-video-loader-text');
+  const spin = document.getElementById('studio-video-loader-spin');
+  const ringWrap = document.getElementById('studio-video-loader-ring-wrap');
+  const barWrap = document.getElementById('studio-video-loader-bar-wrap');
+  const ring = document.getElementById('studio-video-loader-ring');
+  const pctEl = document.getElementById('studio-video-loader-pct');
+  const barEl = document.getElementById('studio-video-loader-bar');
+
   if (txt && msg) txt.textContent = msg;
+  const isPct = pct !== null && Number.isFinite(Number(pct));
+  if (el) el.classList.toggle('is-pct-loader', isPct);
+  if (spin) spin.classList.toggle('hidden', isPct);
+  if (ringWrap) ringWrap.classList.toggle('hidden', !isPct);
+  if (barWrap) barWrap.classList.toggle('hidden', !isPct);
+
+  if (isPct) {
+    const pVal = Math.max(1, Math.min(100, Math.round(Number(pct))));
+    if (pctEl) pctEl.textContent = `${pVal}%`;
+    if (ring) ring.style.strokeDashoffset = (125.66 * (1 - pVal / 100)).toFixed(2);
+    if (barEl) barEl.style.width = `${pVal}%`;
+  }
   if (el) el.classList.toggle('hidden', !show);
 }
 
@@ -5312,6 +5982,101 @@ async function uploadStudioEditorMusic(file) {
     showToast(`Attached ${file.name} — click Apply Edits to Video → to bake into MP4!`);
   } catch (err) {
     showToast(`Upload failed: ${err.message}`);
+  }
+}
+
+function _syncChannelLogoUi(logoInfo) {
+  const info = logoInfo || { has_logo: false, filename: null, logo_url: null, version: null };
+  state.channelLogo = info;
+  const chip = document.getElementById('studio-logo-status-chip');
+  const clearBtn = document.getElementById('btn-clear-channel-logo');
+  if (chip) chip.textContent = info.has_logo ? (info.filename || 'Logo ready') : 'No logo';
+  if (clearBtn) clearBtn.classList.toggle('hidden', !info.has_logo);
+  onStudioControlPreview();
+}
+
+async function uploadStudioChannelLogo(file) {
+  if (!file) return;
+  const formData = new FormData();
+  formData.append('file', file);
+  try {
+    showToast(`Uploading logo ${file.name}...`);
+    const info = await apiJson('/api/studio/channel-logo', { method: 'POST', body: formData });
+    const chk = document.getElementById('ed-logo-enabled');
+    if (chk) chk.checked = true;
+    state.studioBakedLogoEnabled = false;
+    _syncChannelLogoUi(info);
+    showToast('Channel logo saved — enable & click Apply Edits to Video → to burn it in!');
+  } catch (err) {
+    showToast(`Logo upload failed: ${err.message}`);
+  }
+}
+
+async function clearStudioChannelLogo() {
+  try {
+    const info = await apiJson('/api/studio/channel-logo', { method: 'DELETE' });
+    const chk = document.getElementById('ed-logo-enabled');
+    if (chk) chk.checked = false;
+    _syncChannelLogoUi(info);
+    showToast('Channel logo removed');
+  } catch (err) {
+    showToast(`Failed to remove logo: ${err.message}`);
+  }
+}
+
+async function uploadStudioSourceClip(file) {
+  const epId = document.getElementById('edit-ep-id')?.value;
+  if (!epId || !file) return;
+  const formData = new FormData();
+  formData.append('file', file);
+  setStudioVideoLoader(true, `Uploading & preparing ${file.name}...`);
+  try {
+    releaseEpisodeMediaHandles(epId);
+    const vidEl = document.getElementById('studio-edit-video');
+    if (vidEl) { try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch {} }
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/source-video`, {
+      method: 'POST',
+      body: formData
+    });
+    const newVer = res.output_version || Date.now();
+    state.renderVersions[epId] = newVer;
+    state.lastAssemblyResult[epId] = res;
+    _studioAudioState.outRel = res.output_file || null;
+    _studioAudioState.outVer = newVer;
+    _studioAudioState.rawRel = res.raw_video_file || null;
+    _studioAudioState.rawVer = res.raw_video_version || newVer;
+    _invalidateApiCache();
+    delete state.trackerStoryboards[epId];
+    const epObj = state.episodes.find((x) => x.id === epId);
+    if (epObj && res.output_file) {
+      epObj.output_file = res.output_file;
+      epObj.output_version = newVer;
+      if (!epObj.status || epObj.status === 'in-assembly' || epObj.status === 'draft') {
+        epObj.status = 'ready';
+        epObj.stage = 'Assembled — Ready to Schedule';
+      }
+    }
+
+    const vidEmpty = document.getElementById('studio-edit-video-empty');
+    if (vidEl && res.output_file) {
+      vidEl.removeAttribute('src');
+      _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
+      vidEl.classList.remove('hidden');
+      if (vidEmpty) vidEmpty.classList.add('hidden');
+    }
+    const dlBtn = document.getElementById('studio-download-mp4-btn');
+    if (dlBtn && res.output_file) {
+      dlBtn.href = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
+      dlBtn.download = `${epId}_final.mp4`;
+      dlBtn.classList.remove('hidden');
+    }
+    showToast(res.message || 'Source clip updated!');
+    await refreshNavBadges();
+    await renderCurrentRoute();
+  } catch (err) {
+    showToast(`Clip upload failed: ${err.message}`);
+  } finally {
+    setStudioVideoLoader(false);
   }
 }
 
@@ -5369,6 +6134,38 @@ function onStudioControlPreview() {
     }
   }
 
+  // Live channel logo preview overlay
+  const logoEnabled = Boolean(document.getElementById('ed-logo-enabled')?.checked);
+  const logoPos = document.getElementById('ed-logo-pos')?.value || 'top-right';
+  const logoSize = Number(document.getElementById('ed-logo-size')?.value || 16);
+  const logoOpacity = Number(document.getElementById('ed-logo-opacity')?.value || 0.88);
+  const lSizeEl = document.getElementById('ed-logo-size-val');
+  if (lSizeEl) lSizeEl.textContent = `${Math.round(logoSize)}%`;
+  const lOpEl = document.getElementById('ed-logo-opacity-val');
+  if (lOpEl) lOpEl.textContent = `${Math.round(logoOpacity * 100)}%`;
+
+  const logoEl = document.getElementById('studio-live-logo-overlay');
+  if (logoEl) {
+    const info = state.channelLogo || {};
+    const sameBaked = Boolean(state.studioBakedLogoEnabled)
+      && logoEnabled === true
+      && logoPos === (state.studioBakedLogoPos || 'top-right')
+      && Math.abs(logoSize - Number(state.studioBakedLogoSize || 16)) < 0.5
+      && Math.abs(logoOpacity - Number(state.studioBakedLogoOpacity || 0.88)) < 0.02;
+    if (logoEnabled && info.has_logo && info.logo_url && !sameBaked) {
+      const nextSrc = `${resolveAssetUrl(info.logo_url)}?v=${encodeURIComponent(info.version || '1')}`;
+      if (logoEl.dataset.srcKey !== nextSrc) {
+        logoEl.src = nextSrc;
+        logoEl.dataset.srcKey = nextSrc;
+      }
+      logoEl.className = `studio-live-logo pos-${logoPos}`;
+      logoEl.style.width = `${logoSize}%`;
+      logoEl.style.opacity = String(logoOpacity);
+    } else {
+      logoEl.className = 'studio-live-logo hidden';
+    }
+  }
+
   const vid = document.getElementById('studio-edit-video');
   if (vid) {
     const bakedZoom = Number(state.studioBakedZoom || 1.0);
@@ -5400,7 +6197,14 @@ function onStudioControlPreview() {
     if (Math.abs(cont - Number(state.studioBakedContrast || 1)) > 0.01) fParts.push(`contrast(${cont.toFixed(2)})`);
     if (Math.abs(sat - Number(state.studioBakedSaturation || 1)) > 0.01) fParts.push(`saturate(${sat.toFixed(2)})`);
     vid.style.filter = fParts.length ? fParts.join(' ') : 'none';
-    vid.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
+    const motion = document.getElementById('ed-motion-effect')?.value || 'none';
+    vid.classList.remove('motion-ken_burns_in', 'motion-ken_burns_out', 'motion-pulse_beat', 'motion-handheld');
+    if (motion !== 'none' && motion !== (state.studioBakedMotion || 'none')) {
+      vid.classList.add(`motion-${motion}`);
+    }
+    try {
+      vid.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
+    } catch {}
   }
 }
 
@@ -5473,6 +6277,7 @@ function _populateStudioControls(ed, musicVol) {
   setVal('ed-trim-start', v.trim_start ?? 0);
   setVal('ed-trim-end', v.trim_end ?? '');
   setVal('ed-speed', Number(v.speed ?? 1.0).toFixed(2));
+  setVal('ed-motion-effect', v.motion_effect || 'none');
   setVal('ed-color', v.color_preset || 'none');
   setVal('ed-brightness', v.brightness ?? 0);
   setVal('ed-contrast', v.contrast ?? 1.0);
@@ -5487,8 +6292,13 @@ function _populateStudioControls(ed, musicVol) {
   setVal('ed-overlay-size', v.overlay_size ?? 58);
   setVal('ed-overlay-start', v.overlay_start ?? 0);
   setVal('ed-overlay-end', v.overlay_end ?? '');
+  setChk('ed-logo-enabled', v.logo_enabled);
+  setVal('ed-logo-pos', v.logo_pos || 'top-right');
+  setVal('ed-logo-size', v.logo_size ?? 16);
+  setVal('ed-logo-opacity', v.logo_opacity ?? 0.88);
   setVal('ed-voice-vol', v.voice_volume ?? 1.0);
-  setChk('ed-voice-eq', v.voice_eq === 'clean');
+  const vFx = v.voice_effect || (v.voice_eq === 'clean' ? 'clean' : 'none');
+  setVal('ed-voice-effect', vFx);
   setVal('ed-music-vol', musicVol ?? 0.22);
   setVal('ed-music-start', v.music_start ?? 0);
   setVal('ed-music-end', v.music_end ?? '');
@@ -5595,8 +6405,20 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
   state.studioBakedBrightness = outRel ? Number(initEd.brightness ?? 0) : 0;
   state.studioBakedContrast = outRel ? Number(initEd.contrast ?? 1.0) : 1.0;
   state.studioBakedSaturation = outRel ? Number(initEd.saturation ?? 1.0) : 1.0;
+  state.studioBakedMotion = outRel ? (initEd.motion_effect || 'none') : 'none';
   state.studioBakedOverlayText = outRel ? (initEd.overlay_text || '') : '';
+  state.studioBakedLogoEnabled = outRel ? Boolean(initEd.logo_enabled) : false;
+  state.studioBakedLogoPos = outRel ? (initEd.logo_pos || 'top-right') : 'top-right';
+  state.studioBakedLogoSize = outRel ? Number(initEd.logo_size ?? 16) : 16;
+  state.studioBakedLogoOpacity = outRel ? Number(initEd.logo_opacity ?? 0.88) : 0.88;
   _populateStudioControls(initEd, sb?.music_volume ?? ep.music_volume ?? 0.22);
+  if (sb?.channel_logo) {
+    _syncChannelLogoUi(sb.channel_logo);
+  } else {
+    apiJson('/api/studio/channel-logo', { silentLoader: true })
+      .then((logoInfo) => _syncChannelLogoUi(logoInfo))
+      .catch(() => {});
+  }
 }
 
 function closeEditEpisodeModal() {
@@ -5640,6 +6462,7 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
     trim_start: trimStart,
     trim_end: trimEnd,
     speed: Number(document.getElementById('ed-speed')?.value || 1.0),
+    motion_effect: document.getElementById('ed-motion-effect')?.value || 'none',
     color_preset: document.getElementById('ed-color')?.value || 'none',
     brightness: Number(document.getElementById('ed-brightness')?.value || 0),
     contrast: Number(document.getElementById('ed-contrast')?.value || 1.0),
@@ -5654,8 +6477,13 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
     overlay_end: (document.getElementById('ed-overlay-end')?.value.trim() ? Number(document.getElementById('ed-overlay-end').value.trim()) : null),
     fade_in: Boolean(document.getElementById('ed-fade-in')?.checked),
     fade_out: Boolean(document.getElementById('ed-fade-out')?.checked),
+    logo_enabled: Boolean(document.getElementById('ed-logo-enabled')?.checked),
+    logo_pos: document.getElementById('ed-logo-pos')?.value || 'top-right',
+    logo_size: Number(document.getElementById('ed-logo-size')?.value || 16),
+    logo_opacity: Number(document.getElementById('ed-logo-opacity')?.value || 0.88),
     voice_volume: Number(document.getElementById('ed-voice-vol')?.value ?? 1.0),
-    voice_eq: document.getElementById('ed-voice-eq')?.checked ? 'clean' : 'none',
+    voice_effect: document.getElementById('ed-voice-effect')?.value || 'none',
+    voice_eq: (document.getElementById('ed-voice-effect')?.value === 'clean') ? 'clean' : 'none',
     music_volume: Number(document.getElementById('ed-music-vol')?.value ?? 0.22),
     music_start: musicStart,
     music_end: musicEnd,
@@ -5664,19 +6492,102 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
 
   const btn = document.getElementById('btn-apply-studio-edits');
   if (btn) { btn.disabled = true; btn.classList.add('is-loading'); btn.textContent = 'Rendering Edits...'; }
-  setStudioVideoLoader(true, 'Rendering video & audio edits...');
+  setStudioVideoLoader(true, 'Preparing video & audio edits...', 1);
   try {
     releaseEpisodeMediaHandles(epId);
     const vidEl = document.getElementById('studio-edit-video');
     if (vidEl) { try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch {} }
-    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/edits`, {
+
+    let displayPct = 1;
+    let targetPct = 2;
+    let stageText = 'Preparing video & audio edits...';
+
+    const initJob = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/edits/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      silentLoader: true
     });
+    if (initJob && initJob.status && initJob.status !== 'running' && initJob.status !== 'idle') {
+      if (initJob.result) {
+        if (initJob.result.status === 'error') {
+          throw new Error(initJob.result.error_detail || initJob.result.message || 'Edit render failed');
+        }
+      }
+    }
+    if (initJob && typeof initJob.pct === 'number') {
+      targetPct = Math.max(2, Math.min(99, initJob.pct));
+    }
+    if (initJob?.stage) stageText = initJob.stage;
+
+    const res = (initJob && initJob.status !== 'running' && initJob.status !== 'idle' && initJob.result)
+      ? initJob.result
+      : await new Promise((resolve, reject) => {
+          let settled = false;
+          let animId = null;
+          let pollId = null;
+          const cleanup = () => {
+            if (animId) clearInterval(animId);
+            if (pollId) clearInterval(pollId);
+          };
+          animId = setInterval(() => {
+            if (settled) return;
+            const gap = targetPct - displayPct;
+            if (gap > 0) {
+              displayPct = Math.min(targetPct, displayPct + Math.max(1, Math.ceil(gap * 0.25)));
+              setStudioVideoLoader(true, stageText, displayPct);
+            }
+          }, 75);
+          const pollOnce = async () => {
+            if (settled) return;
+            try {
+              const job = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/assemble/status`, {
+                silentLoader: true,
+                forceNetwork: true
+              });
+              if (!job || settled) return;
+              if (job.status === 'running') {
+                targetPct = Math.max(targetPct, Math.min(99, Number(job.pct || 2)));
+                if (job.stage) stageText = job.stage;
+                return;
+              }
+              settled = true;
+              const out = job.result || job;
+              if (out?.status === 'ready' || out?.output_file || job.status === 'ready') {
+                stageText = 'Edits ready!';
+                while (displayPct < 100) {
+                  displayPct = Math.min(100, displayPct + Math.max(2, Math.ceil((100 - displayPct) * 0.35)));
+                  setStudioVideoLoader(true, stageText, displayPct);
+                  await new Promise((r) => setTimeout(r, 30));
+                }
+                await new Promise((r) => setTimeout(r, 160));
+                cleanup();
+                resolve(out);
+              } else {
+                cleanup();
+                reject(new Error(out?.error_detail || out?.message || job.stage || 'Edit render failed'));
+              }
+            } catch {
+              // Keep polling smoothly on transient hiccups
+            }
+          };
+          pollId = setInterval(pollOnce, 380);
+          pollOnce();
+        });
+
     const newVer = res.output_version || Date.now();
     state.renderVersions[epId] = newVer;
     state.lastAssemblyResult[epId] = res;
+    _invalidateApiCache();
+    delete state.trackerStoryboards[epId];
+
+    const [freshEps] = await Promise.all([
+      apiJson('/api/episodes?filter=all', { silentLoader: true, forceNetwork: true }).catch(() => null),
+      refreshNavBadges()
+    ]);
+    if (Array.isArray(freshEps)) {
+      state.episodes = freshEps;
+    }
     const epObj = state.episodes.find((x) => x.id === epId);
     if (epObj) {
       epObj.music_volume = payload.music_volume;
@@ -5684,18 +6595,16 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
       epObj.output_version = newVer;
       if (res.output_file) epObj.output_file = res.output_file;
     }
-    if (state.trackerStoryboards[epId]) {
-      state.trackerStoryboards[epId].music_volume = payload.music_volume;
-      state.trackerStoryboards[epId].video_edits = res.video_edits || payload;
-      state.trackerStoryboards[epId].output_version = newVer;
-      if (res.output_file) state.trackerStoryboards[epId].output_file = res.output_file;
-    } else {
-      delete state.trackerStoryboards[epId];
-    }
     state.expandedTrackerEpIds.add(epId);
     state.toggledTrackerEpIds.add(epId);
+
     if (closeAfter) {
       closeEditEpisodeModal();
+      showToast(res.message || 'Video & audio edits applied!');
+      await navigateTo('episode-tracker');
+      requestAnimationFrame(() => {
+        document.getElementById(`tracker-ep-${epId}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
     } else if (vidEl && res.output_file) {
       state.studioBakedZoom = payload.zoom;
       state.studioBakedPanX = payload.pan_x;
@@ -5706,7 +6615,12 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
       state.studioBakedBrightness = payload.brightness;
       state.studioBakedContrast = payload.contrast;
       state.studioBakedSaturation = payload.saturation;
+      state.studioBakedMotion = payload.motion_effect;
       state.studioBakedOverlayText = payload.overlay_text;
+      state.studioBakedLogoEnabled = payload.logo_enabled;
+      state.studioBakedLogoPos = payload.logo_pos;
+      state.studioBakedLogoSize = payload.logo_size;
+      state.studioBakedLogoOpacity = payload.logo_opacity;
       _studioAudioState.outRel = res.output_file;
       _studioAudioState.outVer = newVer;
       vidEl.removeAttribute('src');
@@ -5718,10 +6632,9 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
         dlBtn.href = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
         dlBtn.classList.remove('hidden');
       }
+      showToast(res.message || 'Video & audio edits reset!');
+      await renderCurrentRoute();
     }
-    showToast(res.message || 'Video & audio edits applied!');
-    await refreshNavBadges();
-    await renderCurrentRoute();
   } catch (err) {
     showToast(`Edit failed: ${err.message}`);
   } finally {
@@ -5735,11 +6648,12 @@ async function resetStudioVideoAudioEdits() {
   _populateStudioControls({
     aspect_ratio: '9:16', fit_mode: 'crop', rotation: 0, flip_h: false,
     zoom: 1.0, pan_x: 0, pan_y: 0, trim_start: 0, trim_end: null,
-    speed: 1.0, color_preset: 'none', brightness: 0, contrast: 1.0, saturation: 1.0,
+    speed: 1.0, motion_effect: 'none', color_preset: 'none', brightness: 0, contrast: 1.0, saturation: 1.0,
     sharpen: false, vignette: false,
     overlay_text: '', overlay_pos: 'top', overlay_style: 'shadow', overlay_size: 58, overlay_start: 0, overlay_end: null,
     fade_in: false, fade_out: false,
-    voice_volume: 1.0, voice_eq: 'none', music_start: 0, music_end: null, music_fade_out: 1.2
+    logo_enabled: false, logo_pos: 'top-right', logo_size: 16, logo_opacity: 0.88,
+    voice_volume: 1.0, voice_effect: 'none', voice_eq: 'none', music_start: 0, music_end: null, music_fade_out: 1.2
   }, mVol);
   await applyStudioVideoAudioEdits(false);
 }
@@ -5783,7 +6697,10 @@ function openPublishEpisodeModal(epId) {
   const viewsEl = document.getElementById('publish-views-input');
   const watchEl = document.getElementById('publish-watch-input');
 
-  if (platEl) platEl.value = existingRow?.platform || 'YouTube Shorts';
+  if (platEl) {
+    const rawPlat = String(existingRow?.platform || 'YouTube Shorts').toLowerCase();
+    platEl.value = rawPlat.includes('instagram') ? 'Instagram Reels' : 'YouTube Shorts';
+  }
   if (dateEl) dateEl.value = extractScheduleDateIso(existingRow?.date || ep?.scheduled_date) || getLocalTodayIso();
   if (urlEl) urlEl.value = existingRow?.url || ep?.youtube_url || '';
   if (viewsEl) viewsEl.value = existingRow?.views && existingRow.views !== '—' ? existingRow.views : '';
@@ -5978,6 +6895,12 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+
+  const hasResetToken = new URLSearchParams(window.location.search).has('reset_token');
+  if (hasResetToken) {
+    initAuthResetLinkCheck();
+    return;
+  }
 
   try {
     const saved = localStorage.getItem(SESSION_KEY);

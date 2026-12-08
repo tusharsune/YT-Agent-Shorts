@@ -26,6 +26,166 @@ AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".ogg"}
 _RENDER_LOCKS_GUARD = threading.Lock()
 _EPISODE_RENDER_LOCKS: Dict[str, threading.RLock] = {}
 
+_ASSEMBLY_JOBS_LOCK = threading.Lock()
+_ASSEMBLY_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+def _set_assembly_progress(
+    episode_id: str,
+    *,
+    status: Optional[str] = None,
+    stage: Optional[str] = None,
+    scene_index: Optional[int] = None,
+    scenes_total: Optional[int] = None,
+    pct: Optional[int] = None,
+    result: Optional[Dict[str, Any]] = None,
+) -> None:
+    with _ASSEMBLY_JOBS_LOCK:
+        job = _ASSEMBLY_JOBS.setdefault(
+            episode_id,
+            {
+                "episode_id": episode_id,
+                "status": "running",
+                "stage": "Preparing scenes...",
+                "scene_index": 0,
+                "scenes_total": 0,
+                "pct": 5,
+                "started_at": time.time(),
+                "finished_at": None,
+                "result": None,
+            },
+        )
+        if status is not None:
+            job["status"] = status
+        if stage is not None:
+            job["stage"] = stage
+        if scene_index is not None:
+            job["scene_index"] = scene_index
+        if scenes_total is not None:
+            job["scenes_total"] = scenes_total
+        if pct is not None:
+            job["pct"] = max(0, min(100, int(pct)))
+        if result is not None:
+            job["result"] = result
+        if status in ("ready", "error", "pending_media"):
+            job["finished_at"] = time.time()
+
+
+def get_assemble_status(episode_id: str) -> Dict[str, Any]:
+    with _ASSEMBLY_JOBS_LOCK:
+        job = _ASSEMBLY_JOBS.get(episode_id)
+        if job:
+            snap = dict(job)
+            snap["elapsed_sec"] = round(
+                max(0.0, (snap.get("finished_at") or time.time()) - float(snap.get("started_at") or time.time())),
+                1,
+            )
+            return snap
+    return {
+        "episode_id": episode_id,
+        "status": "idle",
+        "stage": "",
+        "scene_index": 0,
+        "scenes_total": 0,
+        "pct": 0,
+        "elapsed_sec": 0.0,
+        "result": None,
+    }
+
+
+def start_assemble_episode_background(episode_id: str) -> Dict[str, Any]:
+    """Kick off episode video assembly asynchronously and return initial job status immediately."""
+    with _ASSEMBLY_JOBS_LOCK:
+        existing = _ASSEMBLY_JOBS.get(episode_id)
+        if existing and existing.get("status") == "running":
+            snap = dict(existing)
+            snap["elapsed_sec"] = round(max(0.0, time.time() - float(snap.get("started_at") or time.time())), 1)
+            return snap
+
+        _ASSEMBLY_JOBS[episode_id] = {
+            "episode_id": episode_id,
+            "status": "running",
+            "stage": "Inspecting scene files...",
+            "scene_index": 0,
+            "scenes_total": 0,
+            "pct": 1,
+            "started_at": time.time(),
+            "finished_at": None,
+            "result": None,
+        }
+
+    def _worker():
+        try:
+            res = assemble_episode_video(episode_id)
+            final_status = res.get("status") if isinstance(res, dict) else "error"
+            if final_status not in ("ready", "error", "pending_media"):
+                final_status = "ready" if (res and res.get("output_file")) else "error"
+            _set_assembly_progress(
+                episode_id,
+                status=final_status,
+                stage=res.get("message") or ("Video ready!" if final_status == "ready" else "Render failed"),
+                pct=100 if final_status == "ready" else 0,
+                result=res,
+            )
+        except Exception as exc:
+            _set_assembly_progress(
+                episode_id,
+                status="error",
+                stage=f"Assembly failed: {exc}",
+                pct=0,
+                result={"status": "error", "message": f"Assembly failed: {exc}", "error_detail": str(exc)},
+            )
+
+    threading.Thread(target=_worker, name=f"assemble-{episode_id}", daemon=True).start()
+    return get_assemble_status(episode_id)
+
+
+def start_apply_video_edits_background(episode_id: str, raw_edits: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Run Studio video/audio edits asynchronously with live 1%-100% FFmpeg progress."""
+    with _ASSEMBLY_JOBS_LOCK:
+        existing = _ASSEMBLY_JOBS.get(episode_id)
+        if existing and existing.get("status") == "running":
+            snap = dict(existing)
+            snap["elapsed_sec"] = round(max(0.0, time.time() - float(snap.get("started_at") or time.time())), 1)
+            return snap
+
+        _ASSEMBLY_JOBS[episode_id] = {
+            "episode_id": episode_id,
+            "status": "running",
+            "stage": "Preparing video & audio edits...",
+            "scene_index": 0,
+            "scenes_total": 1,
+            "pct": 1,
+            "started_at": time.time(),
+            "finished_at": None,
+            "result": None,
+        }
+
+    def _worker():
+        try:
+            res = apply_episode_video_edits(episode_id, raw_edits, track_progress=True)
+            final_status = res.get("status") if isinstance(res, dict) else "error"
+            if final_status not in ("ready", "error", "pending_media"):
+                final_status = "ready" if (res and res.get("output_file")) else "error"
+            _set_assembly_progress(
+                episode_id,
+                status=final_status,
+                stage=res.get("message") or ("Edits applied!" if final_status == "ready" else "Edit failed"),
+                pct=100 if final_status == "ready" else 0,
+                result=res,
+            )
+        except Exception as exc:
+            _set_assembly_progress(
+                episode_id,
+                status="error",
+                stage=f"Edit failed: {exc}",
+                pct=0,
+                result={"status": "error", "message": f"Edit render failed: {exc}", "error_detail": str(exc)},
+            )
+
+    threading.Thread(target=_worker, name=f"edit-{episode_id}", daemon=True).start()
+    return get_assemble_status(episode_id)
+
 
 def _get_episode_render_lock(episode_id: str) -> threading.RLock:
     with _RENDER_LOCKS_GUARD:
@@ -46,7 +206,7 @@ def _is_low_mem_env() -> bool:
     return os.environ.get("RENDER", "").strip().lower() in ("1", "true", "yes")
 
 
-def _ffmpeg_encode_flags(default_preset: str = "medium") -> List[str]:
+def _ffmpeg_encode_flags(default_preset: str = "veryfast") -> List[str]:
     if _is_low_mem_env():
         threads = os.environ.get("FFMPEG_THREADS", "2").strip() or "2"
         return ["-threads", threads, "-preset", "veryfast"]
@@ -55,6 +215,77 @@ def _ffmpeg_encode_flags(default_preset: str = "medium") -> List[str]:
 
 def _ffmpeg_timeout_sec() -> int:
     return 300 if _is_low_mem_env() else 180
+
+
+def _run_ffmpeg_with_progress(
+    cmd: List[str],
+    *,
+    expected_dur: float,
+    start_pct: int,
+    end_pct: int,
+    episode_id: Optional[str],
+    stage_label: str,
+    timeout_sec: int,
+) -> subprocess.CompletedProcess:
+    """Run FFmpeg and stream real frame progress (`1%`–`99%`) via `-progress pipe:1` when tracking an episode."""
+    if not episode_id or len(cmd) < 2:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+
+    full_cmd = [*cmd[:-1], "-progress", "pipe:1", "-nostats", cmd[-1]]
+    proc = subprocess.Popen(
+        full_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    stderr_chunks: List[str] = []
+    timed_out = threading.Event()
+
+    def _drain_stderr() -> None:
+        try:
+            if proc.stderr is not None:
+                stderr_chunks.append(proc.stderr.read())
+        except Exception:
+            pass
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    err_thread.start()
+    timer = threading.Timer(timeout_sec, _on_timeout)
+    timer.start()
+
+    last_pct = start_pct
+    _set_assembly_progress(episode_id, pct=max(1, start_pct), stage=stage_label)
+    try:
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if line.startswith(("out_time_us=", "out_time_ms=")):
+                    raw_val = line.split("=", 1)[1].strip()
+                    if raw_val.isdigit():
+                        sec_done = int(raw_val) / 1_000_000.0
+                        frac = max(0.0, min(0.99, sec_done / max(0.3, expected_dur)))
+                        live_pct = int(round(start_pct + frac * max(0, end_pct - start_pct)))
+                        live_pct = max(start_pct, min(end_pct, live_pct))
+                        if live_pct > last_pct:
+                            last_pct = live_pct
+                            _set_assembly_progress(episode_id, pct=live_pct, stage=stage_label)
+        proc.wait()
+    finally:
+        timer.cancel()
+        err_thread.join(timeout=2)
+
+    stderr_text = "".join(stderr_chunks)
+    if timed_out.is_set():
+        raise RuntimeError(f"FFmpeg timed out after {timeout_sec}s during: {stage_label}")
+    return subprocess.CompletedProcess(full_cmd, proc.returncode or 0, "", stderr_text)
 
 
 def _find_ffmpeg_exe() -> Optional[str]:
@@ -300,7 +531,7 @@ def get_episode_storyboard(episode_id: str) -> Dict[str, Any]:
 
     raw_cache = ep_path / "raw_no_music.mp4"
     ffmpeg_exe = _find_ffmpeg_exe()
-    has_raw = _is_valid_mp4(ffmpeg_exe, raw_cache) if ffmpeg_exe else raw_cache.exists()
+    has_raw = _is_valid_mp4(ffmpeg_exe, raw_cache, min_dur=0.4) if ffmpeg_exe else raw_cache.exists()
     music_ver = int(music_path.stat().st_mtime * 1000) if (music_path and music_path.exists()) else None
     output_ver = int(output_file.stat().st_mtime * 1000) if output_file.exists() else None
     raw_ver = int(raw_cache.stat().st_mtime * 1000) if has_raw else None
@@ -319,6 +550,9 @@ def get_episode_storyboard(episode_id: str) -> Dict[str, Any]:
         "music_volume": music_vol,
         "music_version": music_ver,
         "audio_cue": ep_meta.get("audio_cue"),
+        "direct_edit": bool(ep_meta.get("direct_edit")),
+        "source_video_url": ep_meta.get("source_video_url"),
+        "channel_logo": get_channel_logo_info(),
         "video_edits": _normalize_video_edits(ep_meta.get("video_edits")),
     }
 
@@ -352,6 +586,7 @@ def _default_video_edits() -> Dict[str, Any]:
         "pan_x": 0.0,
         "pan_y": 0.0,
         "speed": 1.0,
+        "motion_effect": "none",
         "trim_start": 0.0,
         "trim_end": None,
         "color_preset": "none",
@@ -368,8 +603,13 @@ def _default_video_edits() -> Dict[str, Any]:
         "overlay_end": None,
         "fade_in": False,
         "fade_out": False,
+        "logo_enabled": False,
+        "logo_pos": "top-right",
+        "logo_size": 16.0,
+        "logo_opacity": 0.88,
         "voice_volume": 1.0,
         "voice_eq": "none",
+        "voice_effect": "none",
         "music_start": 0.0,
         "music_end": None,
         "music_fade_out": 1.2,
@@ -428,6 +668,19 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if voice_eq not in ("none", "clean"):
         voice_eq = "none"
 
+    voice_effect = str(raw.get("voice_effect") or ("clean" if voice_eq == "clean" else "none")).strip().lower()
+    if voice_effect not in ("none", "clean", "rabbit", "deep"):
+        voice_effect = "none"
+    voice_eq = "clean" if voice_effect == "clean" else "none"
+
+    motion_effect = str(raw.get("motion_effect") or "none").strip().lower()
+    if motion_effect not in ("none", "ken_burns_in", "ken_burns_out", "pulse_beat", "handheld"):
+        motion_effect = "none"
+
+    logo_pos = str(raw.get("logo_pos") or "top-right").strip().lower()
+    if logo_pos not in ("top-right", "top-left", "bottom-right", "bottom-left", "center"):
+        logo_pos = "top-right"
+
     ov_text = re.sub(r"[\r\n]+", " ", str(raw.get("overlay_text") or "")).strip()[:120]
 
     return {
@@ -438,7 +691,8 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "zoom": round(_f(raw.get("zoom"), 1.0, 0.70, 1.70), 2),
         "pan_x": round(_f(raw.get("pan_x"), 0.0, -100.0, 100.0), 1),
         "pan_y": round(_f(raw.get("pan_y"), 0.0, -100.0, 100.0), 1),
-        "speed": round(_f(raw.get("speed"), 1.0, 0.50, 2.00), 2),
+        "speed": round(_f(raw.get("speed"), 1.0, 0.40, 3.00), 2),
+        "motion_effect": motion_effect,
         "trim_start": round(_f(raw.get("trim_start"), 0.0, 0.0, 600.0), 2),
         "trim_end": _opt_f(raw.get("trim_end"), 0.2, 600.0),
         "color_preset": preset,
@@ -455,8 +709,13 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "overlay_end": _opt_f(raw.get("overlay_end"), 0.3, 600.0),
         "fade_in": bool(raw.get("fade_in", False)),
         "fade_out": bool(raw.get("fade_out", False)),
+        "logo_enabled": bool(raw.get("logo_enabled", False)),
+        "logo_pos": logo_pos,
+        "logo_size": round(_f(raw.get("logo_size"), 16.0, 8.0, 35.0), 1),
+        "logo_opacity": round(_f(raw.get("logo_opacity"), 0.88, 0.15, 1.0), 2),
         "voice_volume": round(_f(raw.get("voice_volume"), 1.0, 0.0, 1.80), 2),
         "voice_eq": voice_eq,
+        "voice_effect": voice_effect,
         "music_start": round(_f(raw.get("music_start"), 0.0, 0.0, 3600.0), 2),
         "music_end": _opt_f(raw.get("music_end"), 0.3, 3600.0),
         "music_fade_out": round(_f(raw.get("music_fade_out"), 1.2, 0.0, 4.0), 2),
@@ -654,6 +913,170 @@ def _is_valid_mp4(ffmpeg_exe: str, video_path: Optional[Path], min_dur: float = 
         return False
 
 
+def _probe_video_info_ffmpeg(ffmpeg_exe: str, media_path: Path) -> Tuple[int, int, bool]:
+    """Return (width, height, has_audio) for a video file using ffmpeg metadata."""
+    try:
+        proc = subprocess.run(
+            [ffmpeg_exe, "-i", str(media_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        info = proc.stderr or ""
+        has_aud = "Audio:" in info
+        m = re.search(r"Stream #.*Video:.*?,\s*(\d{2,5})x(\d{2,5})", info)
+        if m:
+            return int(m.group(1)), int(m.group(2)), has_aud
+        return 0, 0, has_aud
+    except Exception:
+        return 0, 0, False
+
+
+def _find_channel_logo() -> Optional[Path]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for ext in (".png", ".webp", ".jpg", ".jpeg"):
+        cand = DATA_DIR / f"channel_logo{ext}"
+        if cand.exists() and cand.is_file() and cand.stat().st_size > 100:
+            return cand
+    return None
+
+
+def get_channel_logo_info() -> Dict[str, Any]:
+    logo_path = _find_channel_logo()
+    if not logo_path:
+        return {"has_logo": False, "filename": None, "logo_url": None, "version": None}
+    return {
+        "has_logo": True,
+        "filename": logo_path.name,
+        "logo_url": "/api/studio/channel-logo/file",
+        "version": int(logo_path.stat().st_mtime * 1000),
+    }
+
+
+def save_channel_logo(filename: str, file_bytes: bytes) -> Dict[str, Any]:
+    ext = Path(filename or "").suffix.lower()
+    if ext not in IMAGE_EXTS:
+        raise ValueError("Unsupported logo image. Upload PNG (recommended), WEBP, or JPG.")
+    if not file_bytes or len(file_bytes) < 64:
+        raise ValueError("Uploaded channel logo image is empty or corrupted.")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for old_ext in IMAGE_EXTS:
+        old = DATA_DIR / f"channel_logo{old_ext}"
+        if old.exists():
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    dest = DATA_DIR / f"channel_logo{ext}"
+    dest.write_bytes(file_bytes)
+    return get_channel_logo_info()
+
+
+def clear_channel_logo() -> Dict[str, Any]:
+    for ext in IMAGE_EXTS:
+        cand = DATA_DIR / f"channel_logo{ext}"
+        if cand.exists():
+            try:
+                cand.unlink()
+            except OSError:
+                pass
+    return get_channel_logo_info()
+
+
+def _logo_overlay_coords(pos: str, tw: int, th: int) -> Tuple[str, str]:
+    margin = max(24, int(round(min(tw, th) * 0.035)))
+    if pos == "top-left":
+        return str(margin), str(margin)
+    if pos == "bottom-left":
+        return str(margin), f"H-h-{margin}"
+    if pos == "bottom-right":
+        return f"W-w-{margin}", f"H-h-{margin}"
+    if pos == "center":
+        return "(W-w)/2", "(H-h)/2"
+    return f"W-w-{margin}", str(margin)
+
+
+def replace_episode_source_video(
+    episode_id: str,
+    filename: str,
+    file_bytes: bytes,
+    preserve_edits: bool = True,
+) -> Dict[str, Any]:
+    """Normalize an uploaded/downloaded video clip (with guaranteed stereo audio) as episode source & render."""
+    ext = Path(filename or "source.mp4").suffix.lower() or ".mp4"
+    if ext not in VIDEO_EXTS:
+        raise ValueError("Unsupported video format. Upload MP4, MOV, WEBM, or MKV.")
+    if not file_bytes or len(file_bytes) < 4096:
+        raise ValueError("Video file is empty or incomplete.")
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe:
+        raise RuntimeError("FFmpeg binary is required to process direct-edit clips.")
+
+    with _get_episode_render_lock(episode_id):
+        ep_path = _find_episode_dir(episode_id)
+        if not ep_path:
+            raise ValueError(f"Episode folder for {episode_id} not found")
+
+        raw_cache_file = ep_path / "raw_no_music.mp4"
+        output_file = ep_path / "final_render.mp4"
+        tmp_norm = ep_path / f".raw_norm_{int(time.time() * 1000)}.mp4"
+
+        with tempfile.TemporaryDirectory(prefix="yt_direct_src_") as tmp_dir:
+            src_tmp = Path(tmp_dir) / f"input{ext}"
+            src_tmp.write_bytes(file_bytes)
+            _, _, has_audio = _probe_video_info_ffmpeg(ffmpeg_exe, src_tmp)
+            src_dur = _probe_duration_ffmpeg(ffmpeg_exe, src_tmp, 15.0)
+
+            cmd: List[str] = [ffmpeg_exe, "-y", "-i", str(src_tmp)]
+            if not has_audio:
+                cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+
+            vf = "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=30,setsar=1,format=yuv420p"
+            cmd += [
+                "-vf", vf,
+                "-map", "0:v:0",
+                "-map", "0:a:0" if has_audio else "1:a:0",
+                "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), "-crf", "19", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                "-shortest",
+                "-movflags", "+faststart",
+                str(tmp_norm),
+            ]
+            proc = _run_ffmpeg_with_progress(
+                cmd,
+                expected_dur=max(1.0, src_dur),
+                start_pct=20,
+                end_pct=85,
+                episode_id=None,
+                stage_label="Preparing clip...",
+                timeout_sec=_ffmpeg_timeout_sec(),
+            )
+            if proc.returncode != 0 or not _is_valid_mp4(ffmpeg_exe, tmp_norm, min_dur=0.4):
+                err_tail = (proc.stderr or proc.stdout)[-400:] if proc.returncode != 0 else "Invalid video stream."
+                if tmp_norm.exists():
+                    tmp_norm.unlink(missing_ok=True)
+                raise RuntimeError(f"Could not process video clip: {err_tail}")
+
+            _safe_replace_file(tmp_norm, raw_cache_file)
+
+        edits = _read_episode_video_edits(episode_id) if preserve_edits else _default_video_edits()
+        music_path, music_vol = _find_episode_music(episode_id)
+        _apply_edits_and_music_ffmpeg(ffmpeg_exe, raw_cache_file, music_path, music_vol, edits, output_file)
+        output_rel = str(output_file.relative_to(BASE_DIR)).replace("\\", "/")
+        _update_episode_render_state(episode_id, output_rel)
+
+        return {
+            "status": "ready",
+            "message": f"Loaded clip ({filename}) — ready for editing & upload!",
+            "output_file": output_rel,
+            "output_version": int(output_file.stat().st_mtime * 1000) if output_file.exists() else None,
+            "raw_video_file": str(raw_cache_file.relative_to(BASE_DIR)).replace("\\", "/"),
+            "raw_video_version": int(raw_cache_file.stat().st_mtime * 1000) if raw_cache_file.exists() else None,
+            "video_edits": edits,
+        }
+
+
 def _level_ratio_to_gain(ratio: float) -> float:
     """Map normalized 0.0-1.6 UI percentage smoothly to perceptual acoustic amplitude gain."""
     r = max(0.0, float(ratio))
@@ -703,6 +1126,7 @@ def _has_visual_edits(edits: Dict[str, Any]) -> bool:
         or bool(edits.get("flip_h"))
         or abs(float(edits.get("zoom", 1.0)) - 1.0) > 0.01
         or abs(float(edits.get("speed", 1.0)) - 1.0) > 0.01
+        or str(edits.get("motion_effect") or "none") != "none"
         or float(edits.get("trim_start") or 0.0) > 0.01
         or edits.get("trim_end") is not None
         or str(edits.get("color_preset") or "none") != "none"
@@ -714,6 +1138,7 @@ def _has_visual_edits(edits: Dict[str, Any]) -> bool:
         or bool(str(edits.get("overlay_text") or "").strip())
         or bool(edits.get("fade_in"))
         or bool(edits.get("fade_out"))
+        or (bool(edits.get("logo_enabled")) and _find_channel_logo() is not None)
     )
 
 
@@ -721,10 +1146,24 @@ def _has_audio_edits(edits: Dict[str, Any]) -> bool:
     return (
         abs(float(edits.get("voice_volume", 1.0)) - 1.0) > 0.01
         or str(edits.get("voice_eq") or "none") != "none"
+        or str(edits.get("voice_effect") or "none") != "none"
         or float(edits.get("music_start") or 0.0) > 0.01
         or edits.get("music_end") is not None
         or abs(float(edits.get("music_fade_out", 1.2)) - 1.2) > 0.05
     )
+
+
+def _atempo_chain(speed: float) -> str:
+    s = max(0.25, min(4.0, float(speed)))
+    parts: List[str] = []
+    while s > 2.0 + 1e-4:
+        parts.append("atempo=2.0")
+        s /= 2.0
+    while s < 0.5 - 1e-4:
+        parts.append("atempo=0.5")
+        s /= 0.5
+    parts.append(f"atempo={s:.4f}")
+    return ",".join(parts)
 
 
 def _apply_edits_and_music_ffmpeg(
@@ -734,6 +1173,8 @@ def _apply_edits_and_music_ffmpeg(
     music_vol: float,
     edits: Optional[Dict[str, Any]],
     output_file: Path,
+    episode_id: Optional[str] = None,
+    progress_range: Tuple[int, int] = (89, 99),
 ) -> None:
     """Apply zoom/pan/trim/speed/color/fades, voice gain, audio cut, and backing music atomically."""
     ed = _normalize_video_edits(edits)
@@ -789,8 +1230,12 @@ def _apply_edits_and_music_ffmpeg(
                 effective_music = music_path
 
         # Build video filter chain if visual edits are present
+        logo_path: Optional[Path] = _find_channel_logo() if ed.get("logo_enabled") else None
+        tw, th = _aspect_dimensions(ed.get("aspect_ratio", "9:16"))
         v_steps: List[str] = []
+        v_post_steps: List[str] = []
         if need_visual:
+            src_w, src_h, _ = _probe_video_info_ffmpeg(ffmpeg_exe, raw_video_path)
             if t_start > 0.01 or t_end < raw_dur - 0.05:
                 v_steps.append(f"trim=start={t_start:.3f}:end={t_end:.3f},setpts=PTS-STARTPTS")
             if abs(speed - 1.0) > 0.01:
@@ -806,12 +1251,16 @@ def _apply_edits_and_music_ffmpeg(
             if ed.get("flip_h"):
                 v_steps.append("hflip")
 
-            tw, th = _aspect_dimensions(ed.get("aspect_ratio", "9:16"))
             zoom = float(ed["zoom"])
             pan_x = float(ed["pan_x"])
             pan_y = float(ed["pan_y"])
 
-            if ed.get("aspect_ratio", "9:16") != "9:16" or rot in (90, 270):
+            needs_refit = (
+                ed.get("aspect_ratio", "9:16") != "9:16"
+                or rot in (90, 270)
+                or (src_w > 0 and src_h > 0 and (src_w != tw or src_h != th))
+            )
+            if needs_refit:
                 if ed.get("fit_mode") == "blur" and zoom <= 1.01:
                     zw_fit = (int(round(tw * zoom)) // 2) * 2
                     zh_fit = (int(round(th * zoom)) // 2) * 2
@@ -834,7 +1283,7 @@ def _apply_edits_and_music_ffmpeg(
                 cx = int(round((pan_x + 100.0) / 200.0 * max_x))
                 cy = int(round((pan_y + 100.0) / 200.0 * max_y))
                 v_steps.append(f"scale={zw}:{zh}:flags=lanczos,crop={tw}:{th}:{cx}:{cy},setsar=1")
-            elif zoom < 0.99 and (ed.get("aspect_ratio", "9:16") == "9:16" and rot not in (90, 270) or ed.get("fit_mode") != "blur"):
+            elif zoom < 0.99 and (not needs_refit or ed.get("fit_mode") != "blur"):
                 zw = max(320, (int(round(tw * zoom)) // 2) * 2)
                 zh = max(320, (int(round(th * zoom)) // 2) * 2)
                 bw = max(160, (tw // 4 // 2) * 2)
@@ -868,6 +1317,16 @@ def _apply_edits_and_music_ffmpeg(
                 v_steps.append("unsharp=5:5:0.75:5:5:0.0")
             if ed.get("vignette"):
                 v_steps.append("vignette=PI/5")
+
+            mot = str(ed.get("motion_effect") or "none")
+            if mot == "ken_burns_in":
+                v_steps.append(f"fps=30,zoompan=z='min(1.16,1+0.0018*on)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={tw}x{th}:fps=30,setsar=1")
+            elif mot == "ken_burns_out":
+                v_steps.append(f"fps=30,zoompan=z='max(1.0,1.16-0.0018*on)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={tw}x{th}:fps=30,setsar=1")
+            elif mot == "pulse_beat":
+                v_steps.append(f"fps=30,zoompan=z='1.03+0.03*sin(on*0.21)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={tw}x{th}:fps=30,setsar=1")
+            elif mot == "handheld":
+                v_steps.append(f"fps=30,zoompan=z='1.06':d=1:x='iw/2-(iw/zoom/2)+18*sin(on*0.09)':y='ih/2-(ih/zoom/2)+14*cos(on*0.07)':s={tw}x{th}:fps=30,setsar=1")
 
             ov_raw = str(ed.get("overlay_text") or "").strip()
             if ov_raw:
@@ -903,10 +1362,10 @@ def _apply_edits_and_music_ffmpeg(
                 v_steps.append("drawtext=" + ":".join(dt_parts))
 
             if ed["fade_in"]:
-                v_steps.append("fade=t=in:st=0:d=0.45")
+                v_post_steps.append("fade=t=in:st=0:d=0.45")
             if ed["fade_out"] and effective_dur > 0.7:
-                v_steps.append(f"fade=t=out:st={max(0.0, effective_dur - 0.55):.2f}:d=0.55")
-            v_steps.append("fps=30,setsar=1,format=yuv420p")
+                v_post_steps.append(f"fade=t=out:st={max(0.0, effective_dur - 0.55):.2f}:d=0.55")
+            v_post_steps.append("fps=30,setsar=1,format=yuv420p")
 
         # Build base voice audio chain
         voice_vol = float(ed["voice_volume"])
@@ -914,10 +1373,15 @@ def _apply_edits_and_music_ffmpeg(
         a0_steps: List[str] = ["aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"]
         if t_start > 0.01 or t_end < raw_dur - 0.05:
             a0_steps.append(f"atrim=start={t_start:.3f}:end={t_end:.3f},asetpts=PTS-STARTPTS")
-        if abs(speed - 1.0) > 0.01:
-            a0_steps.append(f"atempo={speed:.4f}")
-        if ed.get("voice_eq") == "clean":
+        v_fx = str(ed.get("voice_effect") or ("clean" if ed.get("voice_eq") == "clean" else "none"))
+        if v_fx == "rabbit":
+            a0_steps.append("asetrate=44100*1.32,aresample=44100,atempo=0.7576")
+        elif v_fx == "deep":
+            a0_steps.append("asetrate=44100*0.84,aresample=44100,atempo=1.1905")
+        elif v_fx == "clean":
             a0_steps.append("highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=2.5")
+        if abs(speed - 1.0) > 0.01:
+            a0_steps.append(_atempo_chain(speed))
         if abs(voice_gain - 1.0) > 0.005:
             a0_steps.append(f"volume={voice_gain:.4f}")
         if ed["fade_in"]:
@@ -963,7 +1427,33 @@ def _apply_edits_and_music_ffmpeg(
             else:
                 filter_parts.append("[voice]alimiter=limit=0.96:attack=5:release=50[aout]")
 
-            # Step 1: Render clean stereo mixed_audio.wav (isolates -stream_loop -1 from video muxing)
+            # Fast single-pass audio remux when no visual filters are needed (instant -c:v copy, no WAV intermediate)
+            if not need_visual:
+                fast_cmd: List[str] = [ffmpeg_exe, "-y", "-i", str(raw_video_path)]
+                if effective_music is not None:
+                    fast_cmd += ["-stream_loop", "-1", "-i", str(effective_music)]
+                fast_cmd += [
+                    "-filter_complex", ";".join(filter_parts),
+                    "-map", "0:v:0",
+                    "-map", "[aout]",
+                    "-c:v", "copy",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                    "-t", f"{effective_dur:.3f}",
+                    "-shortest",
+                    "-movflags", "+faststart",
+                    str(tmp_out),
+                ]
+                return _run_ffmpeg_with_progress(
+                    fast_cmd,
+                    expected_dur=effective_dur,
+                    start_pct=progress_range[0],
+                    end_pct=progress_range[1],
+                    episode_id=episode_id,
+                    stage_label="Mixing final audio...",
+                    timeout_sec=_ffmpeg_timeout_sec(),
+                )
+
+            # When visual edits ARE present, isolate audio mix first so -stream_loop -1 cannot disturb video frames
             mixed_wav = edit_tmp_dir / "mixed_audio.wav"
             aud_cmd: List[str] = [ffmpeg_exe, "-y", "-i", str(raw_video_path)]
             if effective_music is not None:
@@ -978,35 +1468,55 @@ def _apply_edits_and_music_ffmpeg(
                 "-t", f"{effective_dur:.3f}",
                 str(mixed_wav),
             ]
-            aud_proc = subprocess.run(aud_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
+            aud_proc = _run_ffmpeg_with_progress(
+                aud_cmd,
+                expected_dur=effective_dur,
+                start_pct=progress_range[0],
+                end_pct=min(progress_range[1], progress_range[0] + 4),
+                episode_id=episode_id,
+                stage_label="Mixing final audio...",
+                timeout_sec=_ffmpeg_timeout_sec(),
+            )
             if aud_proc.returncode != 0:
                 return aud_proc
 
-            # Step 2: Process video cleanly (copy when no visual edits, or re-encode with zoom/trim/speed/color)
             vid_cmd: List[str] = [ffmpeg_exe, "-y", "-i", str(raw_video_path), "-i", str(mixed_wav)]
-            if need_visual:
-                vf_str = ",".join(v_steps)
-                vid_cmd += [
-                    "-filter_complex", f"[0:v]{vf_str}[vout]",
-                    "-map", "[vout]",
-                    "-map", "1:a:0",
-                    "-c:v", "libx264", *_ffmpeg_encode_flags("medium"), "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
-                ]
+            pre_vf = ",".join(v_steps) if v_steps else "setsar=1"
+            post_vf = "," + ",".join(v_post_steps) if v_post_steps else ""
+            if logo_path is not None:
+                vid_cmd += ["-i", str(logo_path)]
+                lw = max(32, (int(round(tw * (float(ed.get("logo_size") or 16.0) / 100.0))) // 2) * 2)
+                lop = max(0.15, min(1.0, float(ed.get("logo_opacity") or 0.88)))
+                lx, ly = _logo_overlay_coords(str(ed.get("logo_pos") or "top-right"), tw, th)
+                v_graph = (
+                    f"[0:v]{pre_vf}[vmain];"
+                    f"[2:v]scale={lw}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={lop:.2f}[logo];"
+                    f"[vmain][logo]overlay={lx}:{ly}:eof_action=repeat{post_vf}[vout]"
+                )
             else:
-                vid_cmd += [
-                    "-map", "0:v:0",
-                    "-map", "1:a:0",
-                    "-c:v", "copy",
-                ]
+                all_vf = ",".join(v_steps + v_post_steps) or "setsar=1"
+                v_graph = f"[0:v]{all_vf}[vout]"
 
             vid_cmd += [
+                "-filter_complex", v_graph,
+                "-map", "[vout]",
+                "-map", "1:a:0",
+                "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
                 "-t", f"{effective_dur:.3f}",
                 "-shortest",
                 "-movflags", "+faststart",
                 str(tmp_out),
             ]
-            return subprocess.run(vid_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
+            return _run_ffmpeg_with_progress(
+                vid_cmd,
+                expected_dur=effective_dur,
+                start_pct=min(progress_range[1], progress_range[0] + 5),
+                end_pct=progress_range[1],
+                episode_id=episode_id,
+                stage_label="Finalizing video...",
+                timeout_sec=_ffmpeg_timeout_sec(),
+            )
 
         proc = _run_ffmpeg_pass(use_normalize=True)
         if proc.returncode != 0 and "normalize" in (proc.stderr or "").lower():
@@ -1028,15 +1538,28 @@ def _assemble_with_ffmpeg(
     music_vol: float = 0.22,
     raw_cache_file: Optional[Path] = None,
     edits: Optional[Dict[str, Any]] = None,
+    episode_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     scene_summary: List[Dict[str, Any]] = []
+    total_scenes = max(1, len(usable_scenes))
 
     with tempfile.TemporaryDirectory(prefix="pegboard_asm_") as tmpdir:
         tmp = Path(tmpdir)
         segment_paths: List[Path] = []
         vf_base = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,format=yuv420p"
 
-        for s_num, assets in usable_scenes:
+        for idx, (s_num, assets) in enumerate(usable_scenes, start=1):
+            scene_start_pct = max(1, 1 + int(((idx - 1) / total_scenes) * 83))
+            scene_end_pct = max(scene_start_pct + 1, 1 + int((idx / total_scenes) * 83))
+            scene_label = f"Scene {idx}/{total_scenes} ({assets.get('scene') or f'Scene {s_num}'})"
+            if episode_id:
+                _set_assembly_progress(
+                    episode_id,
+                    stage=scene_label,
+                    scene_index=idx,
+                    scenes_total=total_scenes,
+                    pct=scene_start_pct,
+                )
             seg_path = tmp / f"scene_{s_num:02d}.mp4"
             voice_path = assets.get("voice")
             video_path = assets.get("video")
@@ -1066,7 +1589,7 @@ def _assemble_with_ffmpeg(
                 else:
                     cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
 
-                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (2160, 3840)
+                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (1440, 2560)
                 filter_complex = (
                     f"[0:v]setpts={slow_ratio:.4f}*(PTS-STARTPTS),{vf_base},settb=AVTB[v1];"
                     f"[1:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,crop={kb_w}:{kb_h},"
@@ -1134,7 +1657,7 @@ def _assemble_with_ffmpeg(
                     cmd += ["-i", str(voice_path)]
                 else:
                     cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (2160, 3840)
+                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (1440, 2560)
                 vf = (
                     f"scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,crop={kb_w}:{kb_h},"
                     f"zoompan=z='min(zoom+0.0012,1.14)':d={total_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
@@ -1149,8 +1672,8 @@ def _assemble_with_ffmpeg(
             cmd += [
                 "-t", f"{target_dur:.3f}",
                 "-c:v", "libx264",
-                *_ffmpeg_encode_flags("fast"),
-                "-crf", "16",
+                *_ffmpeg_encode_flags("veryfast"),
+                "-crf", "17",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
                 "-b:a", "192k",
@@ -1159,7 +1682,15 @@ def _assemble_with_ffmpeg(
                 str(seg_path),
             ]
 
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
+            proc = _run_ffmpeg_with_progress(
+                cmd,
+                expected_dur=target_dur,
+                start_pct=scene_start_pct,
+                end_pct=scene_end_pct,
+                episode_id=episode_id,
+                stage_label=scene_label,
+                timeout_sec=_ffmpeg_timeout_sec(),
+            )
             if proc.returncode != 0:
                 raise RuntimeError(
                     f"FFmpeg scene {s_num} failed: {(proc.stderr or proc.stdout)[-400:]}"
@@ -1175,21 +1706,32 @@ def _assemble_with_ffmpeg(
                 "motion_strategy": motion_strategy,
             })
 
+        if episode_id:
+            _set_assembly_progress(episode_id, stage="Joining encoded scenes...", pct=85)
+
         concat_file = tmp / "concat.txt"
         concat_lines = [f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in segment_paths]
         concat_file.write_text("\n".join(concat_lines), encoding="utf-8")
 
         joined_tmp = tmp / "joined_raw.mp4"
-        concat_cmd = [
+        concat_copy_cmd = [
             ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
-            "-c:v", "libx264", *_ffmpeg_encode_flags("medium"), "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "224k", "-ar", "44100", "-ac", "2",
+            "-c", "copy",
             "-movflags", "+faststart",
             str(joined_tmp),
         ]
-        proc = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
-        if proc.returncode != 0:
-            raise RuntimeError(f"FFmpeg concat failed: {(proc.stderr or proc.stdout)[-400:]}")
+        proc = subprocess.run(concat_copy_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
+        if proc.returncode != 0 or not _is_valid_mp4(ffmpeg_exe, joined_tmp, min_dur=0.5):
+            concat_reencode_cmd = [
+                ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
+                "-c:v", "libx264", *_ffmpeg_encode_flags("veryfast"), "-crf", "17", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                "-movflags", "+faststart",
+                str(joined_tmp),
+            ]
+            proc = subprocess.run(concat_reencode_cmd, capture_output=True, text=True, timeout=_ffmpeg_timeout_sec())
+            if proc.returncode != 0:
+                raise RuntimeError(f"FFmpeg concat failed: {(proc.stderr or proc.stdout)[-400:]}")
 
         raw_source = joined_tmp
         if raw_cache_file is not None:
@@ -1198,6 +1740,9 @@ def _assemble_with_ffmpeg(
             _safe_replace_file(raw_tmp, raw_cache_file)
             raw_source = raw_cache_file
 
+        if episode_id:
+            _set_assembly_progress(episode_id, stage="Finalizing audio & edits...", pct=89)
+
         _apply_edits_and_music_ffmpeg(
             ffmpeg_exe,
             raw_source,
@@ -1205,6 +1750,8 @@ def _assemble_with_ffmpeg(
             music_vol,
             edits,
             output_file,
+            episode_id=episode_id,
+            progress_range=(89, 99),
         )
 
     return scene_summary
@@ -1230,7 +1777,11 @@ def save_episode_video_edits(episode_id: str, raw_edits: Dict[str, Any]) -> Dict
         return edits
 
 
-def apply_episode_video_edits(episode_id: str, raw_edits: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def apply_episode_video_edits(
+    episode_id: str,
+    raw_edits: Optional[Dict[str, Any]] = None,
+    track_progress: bool = False,
+) -> Dict[str, Any]:
     """Save optional video/audio edits and re-render final_render.mp4 cleanly."""
     with _get_episode_render_lock(episode_id):
         if raw_edits is not None:
@@ -1247,9 +1798,18 @@ def apply_episode_video_edits(episode_id: str, raw_edits: Optional[Dict[str, Any
         ffmpeg_exe = _find_ffmpeg_exe()
         music_path, music_vol = _find_episode_music(episode_id)
 
-        if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file):
+        if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4):
             try:
-                _apply_edits_and_music_ffmpeg(ffmpeg_exe, raw_cache_file, music_path, music_vol, edits, output_file)
+                _apply_edits_and_music_ffmpeg(
+                    ffmpeg_exe,
+                    raw_cache_file,
+                    music_path,
+                    music_vol,
+                    edits,
+                    output_file,
+                    episode_id=episode_id if track_progress else None,
+                    progress_range=(4, 99),
+                )
                 output_rel = str(output_file.relative_to(BASE_DIR)).replace("\\", "/")
                 _update_episode_render_state(episode_id, output_rel)
                 music_note = f"{music_path.name} @ {round(music_vol * 100)}%" if music_path else "Voice only (no BGM)"
@@ -1284,7 +1844,7 @@ def remix_episode_music(episode_id: str) -> Dict[str, Any]:
         music_path, music_vol = _find_episode_music(episode_id)
         edits = _read_episode_video_edits(episode_id)
 
-        if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file):
+        if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4):
             try:
                 _apply_edits_and_music_ffmpeg(ffmpeg_exe, raw_cache_file, music_path, music_vol, edits, output_file)
                 output_rel = str(output_file.relative_to(BASE_DIR)).replace("\\", "/")
@@ -1327,16 +1887,42 @@ def _assemble_episode_video_locked(episode_id: str) -> Dict[str, Any]:
         for s_num, assets in ordered_scenes
         if assets.get("video") is not None or assets.get("image") is not None
     ]
+    music_path, music_vol = _find_episode_music(episode_id)
+    edits = _read_episode_video_edits(episode_id)
+    ffmpeg_exe = _find_ffmpeg_exe()
+    raw_cache_file = ep_path / "raw_no_music.mp4"
+
     if not usable_scenes:
+        if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4):
+            try:
+                _apply_edits_and_music_ffmpeg(
+                    ffmpeg_exe,
+                    raw_cache_file,
+                    music_path,
+                    music_vol,
+                    edits,
+                    output_file,
+                    episode_id=episode_id,
+                    progress_range=(10, 98),
+                )
+                output_rel = str(output_file.relative_to(BASE_DIR)).replace("\\", "/")
+                _update_episode_render_state(episode_id, output_rel)
+                return {
+                    "status": "ready",
+                    "message": "Re-rendered direct-edit video cleanly",
+                    "output_file": output_rel,
+                    "output_version": int(output_file.stat().st_mtime * 1000) if output_file.exists() else None,
+                    "scenes_assembled": 1,
+                    "engine": "ffmpeg-direct-edit",
+                    "music_used": music_path.name if music_path else None,
+                    "music_volume": music_vol,
+                }
+            except Exception as e:
+                return {"status": "error", "message": f"FFmpeg rebuild failed: {str(e)}", "error_detail": str(e)}
         return {
             "status": "pending_media",
             "message": "No fulfilled video clips or images found yet. Upload scene visuals first."
         }
-
-    music_path, music_vol = _find_episode_music(episode_id)
-    edits = _read_episode_video_edits(episode_id)
-
-    ffmpeg_exe = _find_ffmpeg_exe()
     if ffmpeg_exe:
         try:
             raw_cache_file = ep_path / "raw_no_music.mp4"
@@ -1348,6 +1934,7 @@ def _assemble_episode_video_locked(episode_id: str) -> Dict[str, Any]:
                 music_vol=music_vol,
                 raw_cache_file=raw_cache_file,
                 edits=edits,
+                episode_id=episode_id,
             )
             output_rel = str(output_file.relative_to(BASE_DIR)).replace("\\", "/")
             _update_episode_render_state(episode_id, output_rel)

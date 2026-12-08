@@ -8,13 +8,14 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from app.services import email_service, episode_service, prompt_extractor, script_service
+from app.services import assembly_service, email_service, episode_service, prompt_extractor, script_service
 from app.services.json_store import DATA_LOCK, read_json, write_json_atomic
 
 logger = logging.getLogger("yt_shorts.trends")
@@ -1078,4 +1079,172 @@ def create_episode_from_trend(
         "gemini_prompt": adapted.get("gemini_prompt"),
         "prompts_count": (extract_res or {}).get("prompts_count", 0),
         "extract_error": extract_error,
+    }
+
+
+def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes], Optional[str]]:
+    """Download the exact video file for a trending URL using yt-dlp cleanly."""
+    clean_url = (url or "").strip()
+    if not clean_url or not re.match(r"^https?://", clean_url, re.I):
+        return None, None, "Trend item has no valid downloadable video URL — upload your saved clip manually in the editor."
+
+    yt_cmd = _find_yt_dlp_cmd()
+    if not yt_cmd:
+        return None, None, "yt-dlp is not installed on this server — upload your saved clip manually in the editor."
+
+    ffmpeg_exe = assembly_service._find_ffmpeg_exe()
+    with tempfile.TemporaryDirectory(prefix="yt_trend_dl_") as tmp_dir:
+        dl_dir = Path(tmp_dir)
+
+        def _run_yt_dlp(fmt: str, sub: str) -> Optional[Path]:
+            sub_dir = dl_dir / sub
+            sub_dir.mkdir(parents=True, exist_ok=True)
+            cmd = yt_cmd + [
+                "--no-playlist",
+                "--no-warnings",
+                "--max-filesize", "140M",
+                "-f", fmt,
+                "--merge-output-format", "mp4",
+                "-o", str(sub_dir / "trend_clip.%(ext)s"),
+            ]
+            if ffmpeg_exe:
+                cmd += ["--ffmpeg-location", ffmpeg_exe]
+            cmd.append(clean_url)
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            except subprocess.TimeoutExpired:
+                return None
+            except Exception:
+                return None
+
+            cands = sorted(
+                [f for f in sub_dir.iterdir() if f.is_file() and f.suffix.lower() in assembly_service.VIDEO_EXTS and f.stat().st_size > 4096],
+                key=lambda p: p.stat().st_size,
+                reverse=True,
+            )
+            if not cands:
+                err_lines = [ln.strip() for ln in ((proc.stderr or "") + "\n" + (proc.stdout or "")).splitlines() if ln.strip()]
+                _run_yt_dlp.last_err = err_lines[-1][:180] if err_lines else "Source blocked automated download."
+                return None
+            return cands[0]
+
+        _run_yt_dlp.last_err = ""
+        best_file = _run_yt_dlp(
+            "bestvideo[height<=1080]+bestaudio[acodec!=none]/best[acodec!=none][vcodec!=none][height<=1080]/best[acodec!=none][vcodec!=none]",
+            "primary",
+        )
+        if best_file and ffmpeg_exe:
+            _, _, has_aud = assembly_service._probe_video_info_ffmpeg(ffmpeg_exe, best_file)
+            if not has_aud:
+                logger.warning("Primary yt-dlp download lacked audio stream for %s — retrying muxed audio format.", clean_url)
+                muxed_file = _run_yt_dlp("18/best[acodec!=none][vcodec!=none]/best", "fallback_muxed")
+                if muxed_file:
+                    _, _, mux_aud = assembly_service._probe_video_info_ffmpeg(ffmpeg_exe, muxed_file)
+                    if mux_aud:
+                        best_file = muxed_file
+
+        if not best_file:
+            best_file = _run_yt_dlp("18/best[acodec!=none][vcodec!=none]/best", "fallback_any")
+
+        if not best_file:
+            hint = _run_yt_dlp.last_err or "Source blocked automated download."
+            return None, None, f"Could not auto-fetch video ({hint}). Upload the clip manually in the editor."
+
+        return best_file.name, best_file.read_bytes(), None
+
+
+def create_direct_edit_episode_from_trend(trend_id: str) -> Dict[str, Any]:
+    """Create a direct-edit episode (no AI script/prompts) by fetching the exact trending video."""
+    store = get_trends_store()
+    trend = next((x for x in store.get("items", []) if x.get("id") == trend_id), None)
+    if not trend:
+        raise ValueError(f"Trend {trend_id} not found")
+
+    raw_title = re.sub(r"\s+", " ", str(trend.get("title") or "Trending Direct Edit")).strip()
+    title = (raw_title[:86] + "…") if len(raw_title) > 87 else raw_title
+    url = str(trend.get("url") or "").strip()
+
+    kw_tokens = []
+    seen_kw = set()
+    for w in re.findall(r"[A-Za-z0-9]{3,}", raw_title):
+        wl = w.lower()
+        if wl not in seen_kw and wl not in ("the", "and", "for", "with", "this", "that", "from", "you"):
+            seen_kw.add(wl)
+            kw_tokens.append(w)
+    tags = ["Shorts", "Trending", "ViralShorts"] + kw_tokens[:8]
+
+    with DATA_LOCK:
+        episodes = read_json(EPISODES_FILE, [])
+        if not isinstance(episodes, list):
+            episodes = []
+
+        new_num = episode_service.allocate_next_episode_number()
+        ep_id = f"ep_{new_num}"
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-", title.lower()).strip("-")[:48] or f"ep-{new_num}"
+        ep_path = EPISODES_DIR / f"{ep_id}_{slug}"
+        (ep_path / "media").mkdir(parents=True, exist_ok=True)
+        (ep_path / "music").mkdir(parents=True, exist_ok=True)
+
+        dur_sec = int(trend.get("duration_sec") or 0)
+        new_ep: Dict[str, Any] = {
+            "id": ep_id,
+            "episode_number": new_num,
+            "title": title,
+            "slug": slug,
+            "topic": trend.get("why_it_worked") or "Direct trend edit with custom song, trim & channel logo",
+            "angle": f"Direct Edit from {trend.get('channel') or 'Trending Source'} (No AI generation)",
+            "target_duration": f"{dur_sec}s" if dur_sec > 0 else "30s",
+            "stage": "Ready for Assembly",
+            "status": "in-assembly",
+            "progress": 100,
+            "total_prompts": 0,
+            "fulfilled_prompts": 0,
+            "scheduled_date": None,
+            "score": None,
+            "script_status": "Direct Edit (No AI)",
+            "output_file": None,
+            "blocker_note": None,
+            "youtube_url": None,
+            "source_trend_id": trend_id,
+            "source_video_url": url or None,
+            "direct_edit": True,
+            "audio_cue": trend.get("audio_cue"),
+            "tags": tags,
+            "music_file": None,
+            "music_volume": 0.22,
+        }
+        write_json_atomic(ep_path / "meta.json", new_ep)
+        episodes.append(new_ep)
+        write_json_atomic(EPISODES_FILE, episodes)
+
+        latest_store = get_trends_store()
+        for t in latest_store.get("items", []):
+            if t.get("id") == trend_id:
+                t["direct_episode_id"] = ep_id
+                break
+        save_trends_store(latest_store)
+
+    dl_name, dl_bytes, dl_err = _download_trend_clip_bytes(url)
+    downloaded = False
+    render_res = None
+    if dl_bytes and dl_name:
+        try:
+            render_res = assembly_service.replace_episode_source_video(
+                ep_id, dl_name, dl_bytes, preserve_edits=False
+            )
+            downloaded = True
+        except Exception as exc:
+            dl_err = f"Video normalization failed: {exc}"
+
+    with DATA_LOCK:
+        refreshed = read_json(EPISODES_FILE, [])
+        if isinstance(refreshed, list):
+            new_ep = next((e for e in refreshed if e.get("id") == ep_id), new_ep)
+
+    return {
+        "status": "ready" if downloaded else "needs_upload",
+        "downloaded": downloaded,
+        "download_error": dl_err,
+        "episode": new_ep,
+        "render": render_res,
     }
