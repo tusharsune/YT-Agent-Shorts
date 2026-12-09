@@ -1607,9 +1607,10 @@ html, body { max-width: 100%; overflow-x: clip; }
 
 @media (max-width: 420px) {
   .mob-bar { padding: 8px 10px; gap: 6px; }
+  .mob-bar .btn-small { min-height: 32px; height: 32px; padding: 4px 9px; font-size: 0.76rem; }
   .mob-bar-brand { font-size: 0.92rem; }
   .mob-bar-acts { gap: 4px; }
-  .mob-act-item { height: 32px; }
+  .mob-act-item { height: 32px; flex: none; }
   .mob-act-chip { padding: 0 8px; gap: 4px; font-size: 0.74rem; }
   .head-acts.pq-head-acts { gap: 4px; }
   .head-acts.pq-head-acts .btn { padding: 6px 6px; font-size: 0.71rem; }

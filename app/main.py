@@ -178,7 +178,10 @@ async def enforce_studio_auth(request: Request, call_next):
                 status_code=401,
                 content={"detail": "Studio session locked or expired. Please unlock to continue."},
             )
-    return await call_next(request)
+    response = await call_next(request)
+    if path.startswith("/static/css/") or path.startswith("/static/js/"):
+        response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
+    return response
 
 _allowed_origins_env = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
@@ -202,11 +205,34 @@ _fonts_dir = (STATIC_DIR / "fonts") if (STATIC_DIR / "fonts").exists() else (BAS
 if _fonts_dir.exists():
     app.mount("/fonts", StaticFiles(directory=str(_fonts_dir)), name="fonts")
 
+def _static_asset_ver(rel_path: str) -> str:
+    try:
+        return str(int((STATIC_DIR / rel_path).stat().st_mtime))
+    except Exception:
+        return "1"
+
+
 @app.get("/")
 def serve_index():
     index_file = STATIC_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(index_file)
+        raw_html = index_file.read_text(encoding="utf-8")
+        css_ver = _static_asset_ver("css/app.css")
+        js_ver = _static_asset_ver("js/app.js")
+        raw_html = re.sub(
+            r'href="/static/css/app\.css(?:\?[^"]*)?"',
+            f'href="/static/css/app.css?v={css_ver}"',
+            raw_html,
+        )
+        raw_html = re.sub(
+            r'src="/static/js/app\.js(?:\?[^"]*)?"',
+            f'src="/static/js/app.js?v={js_ver}"',
+            raw_html,
+        )
+        return HTMLResponse(
+            content=raw_html,
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
     return {"message": "YT Shorts API Running. index.html not found in static directory."}
 
 
