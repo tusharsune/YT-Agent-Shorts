@@ -4,9 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ENV=production \
     HOST=0.0.0.0 \
-    PORT=8000 \
-    XDG_CACHE_HOME=/tmp/.cache \
-    DENO_DIR=/tmp/deno
+    PORT=8000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -21,9 +19,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN mkdir -p data episodes assets /tmp/.cache /tmp/deno \
-    && chmod a+rwx /app \
-    && chmod -R a+rwX /app/data /app/episodes /app/assets /app/.agents /tmp/.cache /tmp/deno
+RUN mkdir -p data episodes
 
 EXPOSE 8000
 

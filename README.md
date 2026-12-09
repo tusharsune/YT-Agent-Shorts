@@ -1,13 +1,3 @@
----
-title: YT Shorts Studio
-emoji: 🎬
-colorFrom: green
-colorTo: gray
-sdk: docker
-app_port: 8000
-pinned: false
----
-
 # YouTube Shorts Channel Automation
 
 Automated pipeline for generating and uploading vertical YouTube Shorts.
