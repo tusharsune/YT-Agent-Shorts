@@ -467,6 +467,17 @@
           </div>
         </div>
         <div id="modal-time-presets" class="cal-preset-row"></div>
+        <div class="mob-stack-grid" style="display:grid; grid-template-columns:1.4fr 1fr; gap:10px; align-items:center; padding:8px 10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius);">
+          <label style="display:inline-flex; align-items:center; gap:8px; font-size:0.82rem; font-weight:600; cursor:pointer;">
+            <input type="checkbox" id="modal-auto-upload" checked />
+            Auto-upload to YouTube at this time
+          </label>
+          <select id="modal-auto-upload-privacy" aria-label="Auto-upload visibility">
+            <option value="public" selected>Public</option>
+            <option value="unlisted">Unlisted</option>
+            <option value="private">Private</option>
+          </select>
+        </div>
         <div id="modal-schedule-warn" class="vault-err hidden" style="margin:0; font-size:0.82rem;"></div>
         <span class="hint" id="modal-schedule-hint">Only present/future dates &amp; times are allowed.</span>
         <div class="modal-foot" style="justify-content:space-between;">

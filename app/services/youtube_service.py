@@ -37,6 +37,15 @@ _OAUTH_STATUS_TTL_SEC = 120.0
 _EXPLICITLY_DISCONNECTED = False
 _CLOUD_SECRETS_DIR = Path("/etc/secrets")
 
+_CRON_LOCK = threading.Lock()
+_CRON_RETRY_COOLDOWN_SEC = 600
+_CRON_STATE: Dict[str, Any] = {
+    "last_run_at": None,
+    "last_summary": "Cron active (checks every 60s)",
+    "last_uploaded": [],
+    "last_errors": [],
+}
+
 
 def _invalidate_oauth_status_cache() -> None:
     with _OAUTH_STATUS_LOCK:
@@ -604,4 +613,170 @@ def upload_episode_short(
         "publish_at": publish_at_utc,
         "purged_storage": purged_storage,
         "message": msg,
+    }
+
+
+def parse_scheduled_due_utc(ep: Dict[str, Any]) -> Optional[datetime]:
+    """Parse an episode's scheduled release slot into an aware UTC datetime."""
+    raw_utc = str(ep.get("scheduled_at_utc") or "").strip()
+    if raw_utc:
+        try:
+            dt = datetime.fromisoformat(raw_utc.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except Exception:
+            pass
+
+    raw_local = str(ep.get("scheduled_date") or "").strip()
+    if raw_local and raw_local not in ("Unscheduled", "TBD"):
+        for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                naive = datetime.strptime(raw_local[:16] if fmt.endswith("%M") else raw_local[:10], fmt)
+                return naive.astimezone().astimezone(timezone.utc)
+            except Exception:
+                continue
+    return None
+
+
+def _is_episode_due_for_auto_upload(ep: Dict[str, Any], now_utc: datetime) -> bool:
+    if ep.get("status") != "scheduled":
+        return False
+    if ep.get("youtube_video_id"):
+        return False
+    if ep.get("auto_upload", True) is False:
+        return False
+    due_dt = parse_scheduled_due_utc(ep)
+    return due_dt is not None and now_utc >= due_dt
+
+
+def process_due_scheduled_uploads(force: bool = False) -> Dict[str, Any]:
+    """Cron job: automatically upload any due scheduled episodes whose release time has arrived."""
+    with _CRON_LOCK:
+        now_utc = datetime.now(timezone.utc)
+        now_ts = now_utc.timestamp()
+        episodes = episode_service.get_all_episodes()
+        due_eps = [ep for ep in episodes if _is_episode_due_for_auto_upload(ep, now_utc)]
+
+        uploaded: List[Dict[str, Any]] = []
+        errors: List[Dict[str, Any]] = []
+        skipped_cooldown = 0
+
+        if due_eps:
+            creds = _load_valid_credentials()
+            for ep in due_eps:
+                ep_id = ep.get("id", "")
+                if not ep_id:
+                    continue
+
+                last_try = float(ep.get("auto_upload_last_attempt_ts") or 0.0)
+                if not force and last_try and (now_ts - last_try) < _CRON_RETRY_COOLDOWN_SEC:
+                    skipped_cooldown += 1
+                    continue
+
+                ep_path = assembly_service._find_episode_dir(ep_id)
+                rel_out = ep.get("output_file")
+                mp4_path = (BASE_DIR / rel_out).resolve() if rel_out else (ep_path / "final_render.mp4" if ep_path else None)
+                if not mp4_path or not mp4_path.exists():
+                    err_msg = "Final MP4 not rendered yet — build or upload video before scheduled time."
+                    episode_service.update_episode(ep_id, {
+                        "auto_upload_error": err_msg,
+                        "auto_upload_last_attempt_ts": now_ts,
+                    })
+                    errors.append({"episode_id": ep_id, "error": err_msg})
+                    continue
+
+                if not creds:
+                    err_msg = "YouTube channel not connected in Settings — connect OAuth for auto-upload."
+                    episode_service.update_episode(ep_id, {
+                        "auto_upload_error": err_msg,
+                        "auto_upload_last_attempt_ts": now_ts,
+                    })
+                    errors.append({"episode_id": ep_id, "error": err_msg})
+                    continue
+
+                priv = str(ep.get("auto_upload_privacy") or "public").lower().strip()
+                if priv not in ("public", "unlisted", "private"):
+                    priv = "public"
+
+                try:
+                    up_res = upload_episode_short(ep_id, privacy_status=priv)
+                    uploaded.append({
+                        "episode_id": ep_id,
+                        "title": ep.get("title", ep_id),
+                        "video_id": up_res.get("video_id"),
+                        "url": up_res.get("url"),
+                        "privacy_status": priv,
+                    })
+                    if email_service.get_email_notification_status().get("configured"):
+                        try:
+                            email_service.send_notification(
+                                subject=f"YT Shorts Auto-Uploaded: {ep.get('title', ep_id)} ({priv.title()})",
+                                message=(
+                                    f"Scheduled Short uploaded automatically by YT Shorts Cron:\n\n"
+                                    f"Episode: {ep_id} — {ep.get('title', '')}\n"
+                                    f"Visibility: {priv}\n"
+                                    f"Scheduled Slot: {ep.get('scheduled_date', '')}\n"
+                                    f"YouTube URL: {up_res.get('url', '')}\n"
+                                ),
+                            )
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    err_msg = str(exc)[:220]
+                    episode_service.update_episode(ep_id, {
+                        "auto_upload_error": err_msg,
+                        "auto_upload_last_attempt_ts": now_ts,
+                    })
+                    errors.append({"episode_id": ep_id, "error": err_msg})
+
+        run_stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if uploaded:
+            summary = f"Uploaded {len(uploaded)} scheduled Short(s)"
+        elif errors:
+            summary = f"{len(errors)} due upload(s) need attention"
+        elif due_eps and skipped_cooldown:
+            summary = f"{skipped_cooldown} due upload(s) waiting retry cooldown"
+        else:
+            summary = "No due scheduled Shorts right now"
+
+        _CRON_STATE["last_run_at"] = run_stamp
+        _CRON_STATE["last_summary"] = summary
+        if uploaded:
+            _CRON_STATE["last_uploaded"] = (uploaded + list(_CRON_STATE.get("last_uploaded") or []))[:10]
+        _CRON_STATE["last_errors"] = errors[:10]
+
+        return {
+            "status": "success",
+            "checked_at": run_stamp,
+            "due_count": len(due_eps),
+            "uploaded_count": len(uploaded),
+            "uploaded": uploaded,
+            "errors": errors,
+            "skipped_cooldown": skipped_cooldown,
+            "summary": summary,
+        }
+
+
+def get_cron_status() -> Dict[str, Any]:
+    now_utc = datetime.now(timezone.utc)
+    episodes = episode_service.get_all_episodes()
+    scheduled_auto = [
+        e for e in episodes
+        if e.get("status") == "scheduled"
+        and not e.get("youtube_video_id")
+        and e.get("auto_upload", True) is not False
+    ]
+    due_pending = [e for e in scheduled_auto if _is_episode_due_for_auto_upload(e, now_utc)]
+    email_service._load_env_vars()
+    return {
+        "enabled": True,
+        "interval_sec": 60,
+        "scheduled_auto_count": len(scheduled_auto),
+        "due_pending_count": len(due_pending),
+        "webhook_secret_configured": bool(os.environ.get("CRON_SECRET", "").strip()),
+        "last_run_at": _CRON_STATE.get("last_run_at"),
+        "last_summary": _CRON_STATE.get("last_summary"),
+        "last_uploaded": _CRON_STATE.get("last_uploaded", []),
+        "last_errors": _CRON_STATE.get("last_errors", []),
     }

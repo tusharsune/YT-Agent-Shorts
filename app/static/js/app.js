@@ -4508,8 +4508,12 @@ function parseEpisodeDateMatch(ep, year, month, day) {
 }
 
 async function renderCalendar(container) {
-  const cal = await apiJson('/api/calendar');
+  const [cal, cronStatus] = await Promise.all([
+    apiJson('/api/calendar'),
+    apiJson('/api/cron/status').catch(() => null)
+  ]);
   state.calendar = cal;
+  state.cronStatus = cronStatus;
   const eps = Array.isArray(cal.episodes) ? cal.episodes : [];
   state.episodes = eps;
 
@@ -4663,6 +4667,16 @@ async function renderCalendar(container) {
           <p class="p">Select or drag an episode onto today or any future date.</p>
         </div>
 
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; margin-bottom:10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); font-size:0.76rem;">
+          <div>
+            <strong>Auto-Upload Cron</strong>
+            <div style="color:var(--ink-muted);">
+              ${cronStatus ? `${escapeHtml(cronStatus.last_summary || 'Active (60s)')}${cronStatus.due_pending_count ? ` · ${cronStatus.due_pending_count} due` : ''}` : 'Active · checks every 60s'}
+            </div>
+          </div>
+          <button type="button" class="btn btn-small" onclick="runScheduledUploadsNow(this)">Run Due Now</button>
+        </div>
+
         <div class="cal-time-box">
           <div class="cal-time-row">
             <label for="cal-target-time">Target Release Time</label>
@@ -4694,8 +4708,9 @@ async function renderCalendar(container) {
                 </div>
                 <div class="pick-meta">
                   <span>${isMp4 ? 'MP4 Ready' : escapeHtml(ep.stage || 'In progress')}</span>
-                  <span>${ep.scheduled_date ? `Slot: ${escapeHtml(ep.scheduled_date)}` : 'Unscheduled'}</span>
+                  <span>${ep.scheduled_date ? `${ep.auto_upload !== false ? 'Auto ' : ''}Slot: ${escapeHtml(ep.scheduled_date)}` : 'Unscheduled'}</span>
                 </div>
+                ${ep.auto_upload_error ? `<div style="margin-top:4px; font-size:0.72rem; color:var(--coral); font-weight:600;">${escapeHtml(ep.auto_upload_error)}</div>` : ''}
               </button>
             `;
           }).join('') : `<div class="empty">All episodes are published. Create a new Short to plan ahead.</div>`}
@@ -4778,17 +4793,47 @@ async function assignCalendarDay(dateIso, forcedEpId = null) {
 
   try {
     const slotLabel = `${dateIso} ${chosenTime}`;
+    const schedAtUtc = new Date(`${dateIso}T${chosenTime}:00`).toISOString().replace(/\.\d{3}Z$/, 'Z');
     await apiJson('/api/calendar/assign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ episode_id: epId, date_label: slotLabel, scheduled_time: chosenTime })
+      body: JSON.stringify({
+        episode_id: epId,
+        date_label: slotLabel,
+        scheduled_time: chosenTime,
+        scheduled_at_utc: schedAtUtc,
+        auto_upload: true,
+        auto_upload_privacy: 'public'
+      })
     });
     state.calFreshIds.add(epId);
-    showToast(`Scheduled ${epId} for ${slotLabel}`);
+    showToast(`Scheduled ${epId} for ${slotLabel} (Auto-upload Public)`);
     await refreshNavBadges();
     await renderCalendar(document.getElementById('screen-content'));
   } catch (err) {
     showToast(err.message);
+  }
+}
+
+async function runScheduledUploadsNow(btnEl) {
+  const orig = btnEl ? btnEl.textContent : 'Run Due Now';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Checking...'; }
+  try {
+    const res = await apiJson('/api/cron/run-scheduled?force=true', { method: 'POST' });
+    if (res.uploaded_count > 0) {
+      showToast(`Auto-uploaded ${res.uploaded_count} Short(s) to YouTube!`);
+    } else if (Array.isArray(res.errors) && res.errors.length) {
+      showToast(res.errors[0].error || res.summary, 'error');
+    } else {
+      showToast(res.summary || 'No due scheduled Shorts right now');
+    }
+    _invalidateApiCache();
+    await refreshNavBadges();
+    await renderCalendar(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = orig; }
   }
 }
 
@@ -5126,7 +5171,7 @@ async function renderSettings(container) {
                 : (sys.youtube_oauth_detail?.client_secrets_exists ? 'client_secrets.json ready — click Connect' : 'Upload client_secrets.json first')}</span>
             </span>
           </div>
-          <p class="lead">Lets you upload final videos straight to YouTube and fetch live Views &amp; Watch % automatically. (If Watch % shows &mdash;, click Disconnect then Connect once to grant Analytics access.)</p>
+          <p class="lead">Lets you upload final videos straight to YouTube, run the 60s Auto-Upload Cron for scheduled Shorts, and fetch live Views &amp; Watch % automatically. (On Render Free tier, ping <code>/api/cron/run-scheduled?key=&lt;CRON_SECRET&gt;</code> every 5m if the server sleeps.)</p>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <label class="btn btn-small" style="margin:0; cursor:pointer;">
               ${sys.youtube_oauth_detail?.client_secrets_exists ? 'Replace client_secrets.json' : 'Upload client_secrets.json'}
@@ -5587,6 +5632,11 @@ function openAssignDateModal(epId, prefillDateIso = null) {
     clearBtn.classList.toggle('hidden', !(ep && ep.scheduled_date));
   }
 
+  const autoChk = document.getElementById('modal-auto-upload');
+  const autoPriv = document.getElementById('modal-auto-upload-privacy');
+  if (autoChk) autoChk.checked = ep ? (ep.auto_upload !== false) : true;
+  if (autoPriv) autoPriv.value = ep?.auto_upload_privacy || 'public';
+
   validateScheduleModalInputs();
   document.getElementById('assign-date-modal').classList.remove('hidden');
   state.activeModal = { type: 'assign-date', epId };
@@ -5596,6 +5646,11 @@ function openAssignDateModal(epId, prefillDateIso = null) {
 function applyModalPresetTime(timeStr) {
   const timeInp = document.getElementById('modal-time-input');
   if (timeInp) timeInp.value = timeStr;
+  const autoChk = document.getElementById('modal-auto-upload');
+  const autoPriv = document.getElementById('modal-auto-upload-privacy');
+  if (autoChk) autoChk.checked = ep ? (ep.auto_upload !== false) : true;
+  if (autoPriv) autoPriv.value = ep?.auto_upload_privacy || 'public';
+
   validateScheduleModalInputs();
 }
 
@@ -5661,18 +5716,28 @@ async function submitAssignDate(e) {
   const epId = document.getElementById('modal-date-ep-id').value;
   const dateVal = document.getElementById('modal-date-input').value;
   const timeVal = document.getElementById('modal-time-input').value;
+  const autoUpload = Boolean(document.getElementById('modal-auto-upload')?.checked ?? true);
+  const autoPrivacy = document.getElementById('modal-auto-upload-privacy')?.value || 'public';
   const dateLabel = `${dateVal} ${timeVal}`;
   if (!epId || !dateVal || !timeVal) return;
   try {
+    const schedAtUtc = new Date(`${dateVal}T${timeVal}:00`).toISOString().replace(/\.\d{3}Z$/, 'Z');
     await apiJson('/api/calendar/assign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ episode_id: epId, date_label: dateLabel, scheduled_time: timeVal })
+      body: JSON.stringify({
+        episode_id: epId,
+        date_label: dateLabel,
+        scheduled_time: timeVal,
+        scheduled_at_utc: schedAtUtc,
+        auto_upload: autoUpload,
+        auto_upload_privacy: autoPrivacy
+      })
     });
     state.calFreshIds.add(epId);
     state.calTargetTime = timeVal;
     closeAssignDateModal();
-    showToast(`Scheduled ${epId} -> ${dateLabel}`);
+    showToast(`Scheduled ${epId} -> ${dateLabel}${autoUpload ? ` (Auto-upload ${autoPrivacy})` : ''}`);
     await refreshNavBadges();
     await renderCurrentRoute();
   } catch (err) {

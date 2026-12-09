@@ -1,11 +1,12 @@
 import asyncio
+import hmac
 import html
 import json
 import logging
 import os
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Query, Request
@@ -89,12 +90,29 @@ async def lifespan(app: FastAPI):
                 except Exception as exc:
                     logger.warning("Background trend scheduler iteration failed: %s", exc)
 
-    task = asyncio.create_task(_trend_scheduler_loop())
+    async def _scheduled_upload_cron_loop():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=8)
+        except asyncio.TimeoutError:
+            pass
+        while not stop_event.is_set():
+            try:
+                await asyncio.to_thread(youtube_service.process_due_scheduled_uploads, False)
+            except Exception as exc:
+                logger.warning("Scheduled upload cron iteration failed: %s", exc)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                continue
+
+    trend_task = asyncio.create_task(_trend_scheduler_loop())
+    cron_task = asyncio.create_task(_scheduled_upload_cron_loop())
     try:
         yield
     finally:
         stop_event.set()
-        task.cancel()
+        trend_task.cancel()
+        cron_task.cancel()
 
 
 app = FastAPI(title="YT Shorts — Viral Shorts Studio API", version="2.0.0", lifespan=lifespan)
@@ -129,6 +147,20 @@ async def global_json_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": f"Internal server error: {str(exc)}"})
 
 
+def _has_valid_cron_secret(request: Request) -> bool:
+    expected = os.environ.get("CRON_SECRET", "").strip()
+    if not expected:
+        return False
+    provided = (
+        request.headers.get("x-cron-key")
+        or request.query_params.get("key")
+        or ""
+    ).strip()
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
 @app.middleware("http")
 async def enforce_studio_auth(request: Request, call_next):
     path = request.url.path
@@ -138,6 +170,8 @@ async def enforce_studio_auth(request: Request, call_next):
         and (path.startswith("/api/") or path.startswith("/episodes-media/"))
         and path not in _AUTH_EXEMPT_API_PATHS
     ):
+        if path == "/api/cron/run-scheduled" and _has_valid_cron_secret(request):
+            return await call_next(request)
         token = _extract_session_token(request)
         if not auth_service.verify_session_token(token):
             return JSONResponse(
@@ -725,10 +759,46 @@ def assign_calendar_slot(payload: Dict[str, Any]):
 
     date_label = payload.get("date_label", "")
     scheduled_time = payload.get("scheduled_time")
-    _, normalized_slot = _parse_schedule_input(date_label, scheduled_time)
+    raw_utc = str(payload.get("scheduled_at_utc") or "").strip()
+
+    sched_utc_iso: Optional[str] = None
+    if raw_utc:
+        try:
+            utc_dt = datetime.fromisoformat(raw_utc.replace("Z", "+00:00"))
+            if utc_dt.tzinfo is None:
+                utc_dt = utc_dt.replace(tzinfo=timezone.utc)
+            utc_dt = utc_dt.astimezone(timezone.utc)
+            if utc_dt <= datetime.now(timezone.utc) - timedelta(seconds=60):
+                raise HTTPException(status_code=400, detail="Cannot schedule in the past. Choose a future date and time.")
+            sched_utc_iso = utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid scheduled_at_utc timestamp.")
+
+        d_match = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", date_label or "")
+        t_match = re.search(r"\b(\d{1,2}):(\d{2})\b", (scheduled_time or date_label or ""))
+        if not d_match:
+            raise HTTPException(status_code=400, detail="Please provide a valid date in YYYY-MM-DD format.")
+        hh = int(t_match.group(1)) if t_match else 18
+        mm = int(t_match.group(2)) if t_match else 0
+        normalized_slot = f"{int(d_match.group(1)):04d}-{int(d_match.group(2)):02d}-{int(d_match.group(3)):02d} {hh:02d}:{mm:02d}"
+    else:
+        target_dt, normalized_slot = _parse_schedule_input(date_label, scheduled_time)
+        sched_utc_iso = target_dt.astimezone().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    auto_upload = bool(payload.get("auto_upload", True))
+    auto_priv = str(payload.get("auto_upload_privacy") or "public").lower().strip()
+    if auto_priv not in ("public", "unlisted", "private"):
+        auto_priv = "public"
 
     updated = episode_service.update_episode(episode_id, {
         "scheduled_date": normalized_slot,
+        "scheduled_at_utc": sched_utc_iso,
+        "auto_upload": auto_upload,
+        "auto_upload_privacy": auto_priv,
+        "auto_upload_error": None,
+        "auto_upload_last_attempt_ts": None,
         "status": "scheduled",
         "stage": "Scheduled for Release"
     })
@@ -753,10 +823,24 @@ def unassign_calendar_slot(payload: Dict[str, Any]):
 
     updated = episode_service.update_episode(episode_id, {
         "scheduled_date": None,
+        "scheduled_at_utc": None,
+        "auto_upload": False,
+        "auto_upload_error": None,
+        "auto_upload_last_attempt_ts": None,
         "status": next_status,
         "stage": next_stage,
     })
     return {"status": "success", "episode": updated}
+
+
+@app.get("/api/cron/status")
+def get_cron_status_endpoint():
+    return youtube_service.get_cron_status()
+
+
+@app.api_route("/api/cron/run-scheduled", methods=["GET", "POST"])
+async def run_scheduled_cron_endpoint(force: bool = Query(True)):
+    return await asyncio.to_thread(youtube_service.process_due_scheduled_uploads, force)
 
 # ----------------- Publish Log API -----------------
 @app.get("/api/publish-log")
