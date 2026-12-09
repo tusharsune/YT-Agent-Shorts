@@ -429,7 +429,7 @@ def upload_episode_short(
     title: Optional[str] = None,
     description: Optional[str] = None,
     tags: Optional[List[str]] = None,
-    privacy_status: str = "private",
+    privacy_status: str = "public",
     publish_at_utc: Optional[str] = None,
     category_id: str = "22",
 ) -> Dict[str, Any]:
@@ -489,7 +489,7 @@ def upload_episode_short(
         if extra_hash and len(clean_desc) + len(extra_hash) + 2 <= 5000:
             clean_desc = (clean_desc + "\n\n" + extra_hash).strip()
 
-    priv = (privacy_status or "private").lower().strip()
+    priv = (privacy_status or "public").lower().strip()
     status_block: Dict[str, Any] = {"selfDeclaredMadeForKids": False}
 
     if priv == "scheduled":

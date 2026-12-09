@@ -1230,7 +1230,7 @@ async def youtube_upload_episode_endpoint(episode_id: str, payload: Dict[str, An
             payload.get("title"),
             payload.get("description"),
             tags_list,
-            payload.get("privacy_status", "private"),
+            payload.get("privacy_status", "public"),
             payload.get("publish_at_utc"),
             payload.get("category_id", "22"),
         )

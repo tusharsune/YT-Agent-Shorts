@@ -1938,7 +1938,8 @@ html, body { max-width: 100%; overflow-x: clip; }
   text-align: center;
   line-height: 1.25;
   pointer-events: none;
-  z-index: 4;
+  z-index: 5;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 .studio-live-overlay.pos-top { top: 10%; }

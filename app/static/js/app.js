@@ -5966,7 +5966,9 @@ function _bindStudioLiveMediaEvents() {
 function _syncStudioVideoSourceForMode(mode) {
   const vidEl = document.getElementById('studio-edit-video');
   if (!vidEl) return;
-  const wantRaw = mode === 'audio' && Boolean(_studioAudioState.rawRel);
+  const wantRaw = Boolean(_studioAudioState.rawRel) && (
+    mode === 'audio' || _studioHasVisualDiffFromBaked()
+  );
   const targetRel = wantRaw ? _studioAudioState.rawRel : _studioAudioState.outRel;
   const targetVer = wantRaw ? _studioAudioState.rawVer : _studioAudioState.outVer;
   if (!targetRel) return;
@@ -6148,10 +6150,12 @@ async function _applyLoadedStudioSourceResponse(epId, res) {
   const vidEmpty = document.getElementById('studio-edit-video-empty');
   if (vidEl && res.output_file) {
     _setStudioFetchErrorNote('');
+    _setStudioBakedState({}, true);
     vidEl.removeAttribute('src');
     _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
     vidEl.classList.remove('hidden');
     if (vidEmpty) vidEmpty.classList.add('hidden');
+    onStudioControlPreview();
   }
   const dlBtn = document.getElementById('studio-download-mp4-btn');
   if (dlBtn && res.output_file) {
@@ -6213,17 +6217,117 @@ async function retryFetchStudioSourceClip() {
   }
 }
 
+function _readCurrentStudioVisualState() {
+  return {
+    aspect_ratio: document.getElementById('ed-aspect')?.value || '9:16',
+    fit_mode: document.getElementById('ed-fit-mode')?.value || 'crop',
+    rotation: Number(document.getElementById('ed-rotation')?.value || 0),
+    flip_h: Boolean(document.getElementById('ed-flip-h')?.checked),
+    zoom: Number(document.getElementById('ed-zoom')?.value || 1.0),
+    pan_x: Number(document.getElementById('ed-pan-x')?.value || 0),
+    pan_y: Number(document.getElementById('ed-pan-y')?.value || 0),
+    motion_effect: document.getElementById('ed-motion-effect')?.value || 'none',
+    color_preset: document.getElementById('ed-color')?.value || 'none',
+    brightness: Number(document.getElementById('ed-brightness')?.value || 0),
+    contrast: Number(document.getElementById('ed-contrast')?.value || 1.0),
+    saturation: Number(document.getElementById('ed-saturation')?.value || 1.0),
+    overlay_text: (document.getElementById('ed-overlay-text')?.value || '').trim(),
+    overlay_pos: document.getElementById('ed-overlay-pos')?.value || 'top',
+    overlay_style: document.getElementById('ed-overlay-style')?.value || 'shadow',
+    overlay_size: Number(document.getElementById('ed-overlay-size')?.value || 58),
+    logo_enabled: Boolean(document.getElementById('ed-logo-enabled')?.checked),
+    logo_pos: document.getElementById('ed-logo-pos')?.value || 'top-right',
+    logo_size: Number(document.getElementById('ed-logo-size')?.value || 16),
+    logo_opacity: Number(document.getElementById('ed-logo-opacity')?.value || 0.88)
+  };
+}
+
+function _setStudioBakedState(ed = {}, hasOutput = true) {
+  const s = hasOutput ? (ed || {}) : {};
+  state.studioBakedEdits = {
+    aspect_ratio: s.aspect_ratio || '9:16',
+    fit_mode: s.fit_mode || 'crop',
+    rotation: Number(s.rotation ?? 0),
+    flip_h: Boolean(s.flip_h),
+    zoom: Number(s.zoom ?? 1.0),
+    pan_x: Number(s.pan_x ?? 0),
+    pan_y: Number(s.pan_y ?? 0),
+    motion_effect: s.motion_effect || 'none',
+    color_preset: s.color_preset || 'none',
+    brightness: Number(s.brightness ?? 0),
+    contrast: Number(s.contrast ?? 1.0),
+    saturation: Number(s.saturation ?? 1.0),
+    overlay_text: String(s.overlay_text || '').trim(),
+    overlay_pos: s.overlay_pos || 'top',
+    overlay_style: s.overlay_style || 'shadow',
+    overlay_size: Number(s.overlay_size ?? 58),
+    logo_enabled: Boolean(s.logo_enabled),
+    logo_pos: s.logo_pos || 'top-right',
+    logo_size: Number(s.logo_size ?? 16),
+    logo_opacity: Number(s.logo_opacity ?? 0.88)
+  };
+  state.studioBakedZoom = state.studioBakedEdits.zoom;
+  state.studioBakedPanX = state.studioBakedEdits.pan_x;
+  state.studioBakedPanY = state.studioBakedEdits.pan_y;
+  state.studioBakedColor = state.studioBakedEdits.color_preset;
+  state.studioBakedRotation = state.studioBakedEdits.rotation;
+  state.studioBakedFlipH = state.studioBakedEdits.flip_h;
+  state.studioBakedBrightness = state.studioBakedEdits.brightness;
+  state.studioBakedContrast = state.studioBakedEdits.contrast;
+  state.studioBakedSaturation = state.studioBakedEdits.saturation;
+  state.studioBakedMotion = state.studioBakedEdits.motion_effect;
+  state.studioBakedOverlayText = state.studioBakedEdits.overlay_text;
+  state.studioBakedLogoEnabled = state.studioBakedEdits.logo_enabled;
+  state.studioBakedLogoPos = state.studioBakedEdits.logo_pos;
+  state.studioBakedLogoSize = state.studioBakedEdits.logo_size;
+  state.studioBakedLogoOpacity = state.studioBakedEdits.logo_opacity;
+}
+
+function _studioHasVisualDiffFromBaked() {
+  const b = state.studioBakedEdits;
+  if (!b) return false;
+  const cur = _readCurrentStudioVisualState();
+  return (
+    cur.aspect_ratio !== b.aspect_ratio
+    || cur.fit_mode !== b.fit_mode
+    || cur.rotation !== b.rotation
+    || cur.flip_h !== b.flip_h
+    || Math.abs(cur.zoom - b.zoom) > 0.01
+    || Math.abs(cur.pan_x - b.pan_x) > 1
+    || Math.abs(cur.pan_y - b.pan_y) > 1
+    || cur.motion_effect !== b.motion_effect
+    || cur.color_preset !== b.color_preset
+    || Math.abs(cur.brightness - b.brightness) > 0.005
+    || Math.abs(cur.contrast - b.contrast) > 0.01
+    || Math.abs(cur.saturation - b.saturation) > 0.01
+    || cur.overlay_text !== b.overlay_text
+    || (Boolean(cur.overlay_text) && (
+      cur.overlay_pos !== b.overlay_pos
+      || cur.overlay_style !== b.overlay_style
+      || Math.abs(cur.overlay_size - b.overlay_size) > 1
+    ))
+    || cur.logo_enabled !== b.logo_enabled
+    || (cur.logo_enabled && (
+      cur.logo_pos !== b.logo_pos
+      || Math.abs(cur.logo_size - b.logo_size) > 0.5
+      || Math.abs(cur.logo_opacity - b.logo_opacity) > 0.02
+    ))
+  );
+}
+
 function onStudioControlPreview() {
-  const aspect = document.getElementById('ed-aspect')?.value || '9:16';
-  const rot = Number(document.getElementById('ed-rotation')?.value || 0);
-  const flipH = Boolean(document.getElementById('ed-flip-h')?.checked);
-  const zoom = Number(document.getElementById('ed-zoom')?.value || 1.0);
-  const panX = Number(document.getElementById('ed-pan-x')?.value || 0);
-  const panY = Number(document.getElementById('ed-pan-y')?.value || 0);
-  const color = document.getElementById('ed-color')?.value || 'none';
-  const bright = Number(document.getElementById('ed-brightness')?.value || 0);
-  const cont = Number(document.getElementById('ed-contrast')?.value || 1.0);
-  const sat = Number(document.getElementById('ed-saturation')?.value || 1.0);
+  const cur = _readCurrentStudioVisualState();
+  const aspect = cur.aspect_ratio;
+  const fitMode = cur.fit_mode;
+  const rot = cur.rotation;
+  const flipH = cur.flip_h;
+  const zoom = cur.zoom;
+  const panX = cur.pan_x;
+  const panY = cur.pan_y;
+  const color = cur.color_preset;
+  const bright = cur.brightness;
+  const cont = cur.contrast;
+  const sat = cur.saturation;
 
   const zLabel = document.getElementById('studio-zoom-label');
   if (zLabel) {
@@ -6248,17 +6352,35 @@ function onStudioControlPreview() {
     badge.textContent = `${aspect} Live Preview (${zoom.toFixed(2)}x${rot ? ` · ${rot}°` : ''}${color !== 'none' ? ` · ${color}` : ''})`;
   }
 
+  const stage = document.getElementById('studio-preview-stage');
+  if (stage) {
+    const ratioMap = { '9:16': '9 / 16', '16:9': '16 / 9', '1:1': '1 / 1', '4:5': '4 / 5' };
+    stage.style.aspectRatio = ratioMap[aspect] || '9 / 16';
+  }
+
+  // Switch seamlessly between final_render.mp4 (exact baked preview) and raw_no_music.mp4 (clean canvas when re-editing)
+  if (_studioAudioState.outRel) {
+    _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
+  }
+  const usingUnbakedRaw = Boolean(_studioAudioState.rawRel) && (_studioAudioState.mode === 'audio' || _studioHasVisualDiffFromBaked());
+  const b = state.studioBakedEdits || {};
+
   // Live text overlay preview on video stage
-  const ovText = (document.getElementById('ed-overlay-text')?.value || '').trim();
-  const ovPos = document.getElementById('ed-overlay-pos')?.value || 'top';
-  const ovStyle = document.getElementById('ed-overlay-style')?.value || 'shadow';
-  const ovSize = Number(document.getElementById('ed-overlay-size')?.value || 58);
+  const ovText = cur.overlay_text;
+  const ovPos = cur.overlay_pos;
+  const ovStyle = cur.overlay_style;
+  const ovSize = cur.overlay_size;
   const ovSizeLabel = document.getElementById('ed-overlay-size-val');
   if (ovSizeLabel) ovSizeLabel.textContent = String(ovSize);
   const ovEl = document.getElementById('studio-live-text-overlay');
   if (ovEl) {
-    const matchesBaked = ovText && ovText === (state.studioBakedOverlayText || '');
-    if (ovText && !matchesBaked) {
+    const matchesBakedOverlay = !usingUnbakedRaw
+      && Boolean(ovText)
+      && ovText === (b.overlay_text || '')
+      && ovPos === (b.overlay_pos || 'top')
+      && ovStyle === (b.overlay_style || 'shadow')
+      && Math.abs(ovSize - Number(b.overlay_size || 58)) <= 1;
+    if (ovText && !matchesBakedOverlay) {
       ovEl.textContent = ovText;
       ovEl.className = `studio-live-overlay pos-${ovPos} style-${ovStyle}`;
       ovEl.style.fontSize = `${Math.max(12, Math.round(ovSize * 0.28))}px`;
@@ -6268,10 +6390,10 @@ function onStudioControlPreview() {
   }
 
   // Live channel logo preview overlay
-  const logoEnabled = Boolean(document.getElementById('ed-logo-enabled')?.checked);
-  const logoPos = document.getElementById('ed-logo-pos')?.value || 'top-right';
-  const logoSize = Number(document.getElementById('ed-logo-size')?.value || 16);
-  const logoOpacity = Number(document.getElementById('ed-logo-opacity')?.value || 0.88);
+  const logoEnabled = cur.logo_enabled;
+  const logoPos = cur.logo_pos;
+  const logoSize = cur.logo_size;
+  const logoOpacity = cur.logo_opacity;
   const lSizeEl = document.getElementById('ed-logo-size-val');
   if (lSizeEl) lSizeEl.textContent = `${Math.round(logoSize)}%`;
   const lOpEl = document.getElementById('ed-logo-opacity-val');
@@ -6280,12 +6402,13 @@ function onStudioControlPreview() {
   const logoEl = document.getElementById('studio-live-logo-overlay');
   if (logoEl) {
     const info = state.channelLogo || {};
-    const sameBaked = Boolean(state.studioBakedLogoEnabled)
+    const sameBakedLogo = !usingUnbakedRaw
+      && Boolean(b.logo_enabled)
       && logoEnabled === true
-      && logoPos === (state.studioBakedLogoPos || 'top-right')
-      && Math.abs(logoSize - Number(state.studioBakedLogoSize || 16)) < 0.5
-      && Math.abs(logoOpacity - Number(state.studioBakedLogoOpacity || 0.88)) < 0.02;
-    if (logoEnabled && info.has_logo && info.logo_url && !sameBaked) {
+      && logoPos === (b.logo_pos || 'top-right')
+      && Math.abs(logoSize - Number(b.logo_size || 16)) < 0.5
+      && Math.abs(logoOpacity - Number(b.logo_opacity || 0.88)) < 0.02;
+    if (logoEnabled && info.has_logo && info.logo_url && !sameBakedLogo) {
       const nextSrc = `${resolveAssetUrl(info.logo_url)}?v=${encodeURIComponent(info.version || '1')}`;
       if (logoEl.dataset.srcKey !== nextSrc) {
         logoEl.src = nextSrc;
@@ -6301,17 +6424,28 @@ function onStudioControlPreview() {
 
   const vid = document.getElementById('studio-edit-video');
   if (vid) {
-    const bakedZoom = Number(state.studioBakedZoom || 1.0);
-    const relZoom = Math.max(0.5, zoom / bakedZoom);
+    vid.style.objectFit = (fitMode === 'blur' && zoom <= 1.01) ? 'contain' : 'cover';
+    const refZoom = usingUnbakedRaw ? 1.0 : Number(b.zoom || 1.0);
+    const refPanX = usingUnbakedRaw ? 0 : Number(b.pan_x || 0);
+    const refPanY = usingUnbakedRaw ? 0 : Number(b.pan_y || 0);
+    const refRot = usingUnbakedRaw ? 0 : Number(b.rotation || 0);
+    const refFlipH = usingUnbakedRaw ? false : Boolean(b.flip_h);
+    const refColor = usingUnbakedRaw ? 'none' : (b.color_preset || 'none');
+    const refBright = usingUnbakedRaw ? 0 : Number(b.brightness || 0);
+    const refCont = usingUnbakedRaw ? 1.0 : Number(b.contrast || 1.0);
+    const refSat = usingUnbakedRaw ? 1.0 : Number(b.saturation || 1.0);
+    const refMotion = usingUnbakedRaw ? 'none' : (b.motion_effect || 'none');
+
+    const relZoom = Math.max(0.5, zoom / refZoom);
     const tx = zoom > 1.0 ? (-panX * 0.25) : 0;
     const ty = zoom > 1.0 ? (-panY * 0.25) : 0;
     const trParts = [];
     if (Math.abs(relZoom - 1.0) > 0.01) trParts.push(`scale(${relZoom.toFixed(3)})`);
-    if (Math.abs(panX - Number(state.studioBakedPanX || 0)) > 1 || Math.abs(panY - Number(state.studioBakedPanY || 0)) > 1) {
+    if (Math.abs(panX - refPanX) > 1 || Math.abs(panY - refPanY) > 1) {
       trParts.push(`translate(${tx}%, ${ty}%)`);
     }
-    if (rot !== Number(state.studioBakedRotation || 0)) trParts.push(`rotate(${rot}deg)`);
-    if (flipH !== Boolean(state.studioBakedFlipH)) trParts.push('scaleX(-1)');
+    if (rot !== refRot) trParts.push(`rotate(${rot}deg)`);
+    if (flipH !== refFlipH) trParts.push('scaleX(-1)');
     vid.style.transform = trParts.length ? trParts.join(' ') : 'none';
 
     const presetFilters = {
@@ -6323,16 +6457,16 @@ function onStudioControlPreview() {
       bw: 'grayscale(1) contrast(1.12)'
     };
     const fParts = [];
-    if (color !== (state.studioBakedColor || 'none') && presetFilters[color]) {
+    if (color !== refColor && presetFilters[color]) {
       fParts.push(presetFilters[color]);
     }
-    if (Math.abs(bright - Number(state.studioBakedBrightness || 0)) > 0.005) fParts.push(`brightness(${(1 + bright).toFixed(2)})`);
-    if (Math.abs(cont - Number(state.studioBakedContrast || 1)) > 0.01) fParts.push(`contrast(${cont.toFixed(2)})`);
-    if (Math.abs(sat - Number(state.studioBakedSaturation || 1)) > 0.01) fParts.push(`saturate(${sat.toFixed(2)})`);
+    if (Math.abs(bright - refBright) > 0.005) fParts.push(`brightness(${(1 + bright).toFixed(2)})`);
+    if (Math.abs(cont - refCont) > 0.01) fParts.push(`contrast(${cont.toFixed(2)})`);
+    if (Math.abs(sat - refSat) > 0.01) fParts.push(`saturate(${sat.toFixed(2)})`);
     vid.style.filter = fParts.length ? fParts.join(' ') : 'none';
-    const motion = document.getElementById('ed-motion-effect')?.value || 'none';
+    const motion = cur.motion_effect;
     vid.classList.remove('motion-ken_burns_in', 'motion-ken_burns_out', 'motion-pulse_beat', 'motion-handheld');
-    if (motion !== 'none' && motion !== (state.studioBakedMotion || 'none')) {
+    if (motion !== 'none' && motion !== refMotion) {
       vid.classList.add(`motion-${motion}`);
     }
     try {
@@ -6483,6 +6617,9 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
   _studioAudioState.rawVer = sb?.raw_video_version || outVer;
   _bindStudioLiveMediaEvents();
 
+  const initEd = sb?.video_edits || ep.video_edits || {};
+  _setStudioBakedState(initEd, Boolean(outRel));
+
   if (vidEl && outRel) {
     vidEl.removeAttribute('src');
     _syncStudioVideoSourceForMode(initSubtab);
@@ -6533,22 +6670,6 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
     }
   }
 
-  const initEd = sb?.video_edits || ep.video_edits || {};
-  state.studioBakedZoom = outRel ? Number(initEd.zoom ?? 1.0) : 1.0;
-  state.studioBakedPanX = outRel ? Number(initEd.pan_x ?? 0) : 0;
-  state.studioBakedPanY = outRel ? Number(initEd.pan_y ?? 0) : 0;
-  state.studioBakedColor = outRel ? (initEd.color_preset || 'none') : 'none';
-  state.studioBakedRotation = outRel ? Number(initEd.rotation ?? 0) : 0;
-  state.studioBakedFlipH = outRel ? Boolean(initEd.flip_h) : false;
-  state.studioBakedBrightness = outRel ? Number(initEd.brightness ?? 0) : 0;
-  state.studioBakedContrast = outRel ? Number(initEd.contrast ?? 1.0) : 1.0;
-  state.studioBakedSaturation = outRel ? Number(initEd.saturation ?? 1.0) : 1.0;
-  state.studioBakedMotion = outRel ? (initEd.motion_effect || 'none') : 'none';
-  state.studioBakedOverlayText = outRel ? (initEd.overlay_text || '') : '';
-  state.studioBakedLogoEnabled = outRel ? Boolean(initEd.logo_enabled) : false;
-  state.studioBakedLogoPos = outRel ? (initEd.logo_pos || 'top-right') : 'top-right';
-  state.studioBakedLogoSize = outRel ? Number(initEd.logo_size ?? 16) : 16;
-  state.studioBakedLogoOpacity = outRel ? Number(initEd.logo_opacity ?? 0.88) : 0.88;
   _populateStudioControls(initEd, sb?.music_volume ?? ep.music_volume ?? 0.22);
   if (sb?.channel_logo) {
     _syncChannelLogoUi(sb.channel_logo);
@@ -6750,27 +6871,16 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
         document.getElementById(`tracker-ep-${epId}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
     } else if (vidEl && res.output_file) {
-      state.studioBakedZoom = payload.zoom;
-      state.studioBakedPanX = payload.pan_x;
-      state.studioBakedPanY = payload.pan_y;
-      state.studioBakedColor = payload.color_preset;
-      state.studioBakedRotation = payload.rotation;
-      state.studioBakedFlipH = payload.flip_h;
-      state.studioBakedBrightness = payload.brightness;
-      state.studioBakedContrast = payload.contrast;
-      state.studioBakedSaturation = payload.saturation;
-      state.studioBakedMotion = payload.motion_effect;
-      state.studioBakedOverlayText = payload.overlay_text;
-      state.studioBakedLogoEnabled = payload.logo_enabled;
-      state.studioBakedLogoPos = payload.logo_pos;
-      state.studioBakedLogoSize = payload.logo_size;
-      state.studioBakedLogoOpacity = payload.logo_opacity;
+      _setStudioBakedState(res.video_edits || payload, true);
       _studioAudioState.outRel = res.output_file;
       _studioAudioState.outVer = newVer;
+      if (res.raw_video_file) {
+        _studioAudioState.rawRel = res.raw_video_file;
+        _studioAudioState.rawVer = res.raw_video_version || newVer;
+      }
       vidEl.removeAttribute('src');
       _syncStudioVideoSourceForMode(_studioAudioState.mode);
-      vidEl.style.transform = 'none';
-      vidEl.style.filter = 'none';
+      onStudioControlPreview();
       const dlBtn = document.getElementById('studio-download-mp4-btn');
       if (dlBtn) {
         dlBtn.href = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
@@ -6933,7 +7043,7 @@ async function openYoutubeUploadModal(epId) {
   document.getElementById('yt-up-desc').value = descParts.join('\n\n');
   const epTags = Array.isArray(ep.tags) ? ep.tags.join(', ') : (typeof ep.tags === 'string' ? ep.tags : '');
   document.getElementById('yt-up-tags').value = epTags || 'Shorts, Viral, Trending, Storytelling';
-  document.getElementById('yt-up-privacy').value = ep.scheduled_date && extractScheduleDateIso(ep.scheduled_date) >= getLocalTodayIso() ? 'scheduled' : 'private';
+  document.getElementById('yt-up-privacy').value = ep.scheduled_date && extractScheduleDateIso(ep.scheduled_date) >= getLocalTodayIso() ? 'scheduled' : 'public';
 
   const todayIso = getLocalTodayIso();
   const schedDate = extractScheduleDateIso(ep.scheduled_date);
