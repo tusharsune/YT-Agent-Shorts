@@ -409,12 +409,17 @@ def get_overview():
     if pub_file.exists():
         try:
             with open(pub_file, "r", encoding="utf-8") as pf:
-                recent_published = json.load(pf)[:3]
+                raw_pub = json.load(pf)
+                if isinstance(raw_pub, list):
+                    recent_published = raw_pub[:5]
         except Exception:
             recent_published = []
 
     trends_store = trend_service.get_trends_store()
-    unadapted_trends = [t for t in trends_store.get("items", []) if not t.get("adapted_episode_id")]
+    unadapted_trends = [
+        t for t in trends_store.get("items", [])
+        if not t.get("adapted_episode_id") and not t.get("direct_episode_id")
+    ]
 
     return {
         "pending_prompts_count": pending_prompts,

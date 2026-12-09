@@ -22,6 +22,8 @@ const state = {
   currentRoute: localStorage.getItem(ROUTE_KEY) || 'overview',
   overview: null,
   overviewSelectedEpId: null,
+  overviewActiveKpi: 'files',
+  syncingFolders: false,
   episodes: [],
   epTrackerFilter: 'all',
   epTrackerSearch: '',
@@ -36,7 +38,8 @@ const state = {
     status: 'pending',
     type: 'all',
     episodeId: 'all',
-    search: ''
+    search: '',
+    expandedTool: null
   },
   promptPage: 1,
   expandedEpisodeIds: new Set(),
@@ -65,6 +68,8 @@ const state = {
   calendar: { cycle: '', cadence: 'Mon · Wed · Fri', optimal_slot: '18:00', scheduled_count: 0, unscheduled_count: 0, episodes: [] },
   calViewDate: null,
   calSelectedEpId: null,
+  calSelectedDate: null,
+  calExpandedTool: null,
   calTargetTime: '18:00',
   calDragEpId: null,
   calFreshIds: new Set(),
@@ -82,6 +87,7 @@ const state = {
     minMult: 0,
     displayLimit: 20,
     search: '',
+    expandedTool: null,
     scanning: false,
     lastAdapt: null
   },
@@ -1152,6 +1158,7 @@ async function navigateTo(route, skipFocus = false) {
   });
 
   await renderCurrentRoute();
+  _syncMobileTopActions();
   scheduleBadgeRefresh(80);
 
   if (!skipFocus) {
@@ -1183,7 +1190,7 @@ async function refreshNavBadges() {
       eBadge.hidden = state.episodes.length <= 0;
     }
     if (tBadge && trendRes && Array.isArray(trendRes.items)) {
-      const unadapted = trendRes.items.filter((x) => !x.adapted_episode_id).length;
+      const unadapted = trendRes.items.filter((x) => !x.adapted_episode_id && !x.direct_episode_id).length;
       tBadge.textContent = String(unadapted);
       tBadge.hidden = unadapted <= 0;
     }
@@ -1333,9 +1340,14 @@ async function renderOverview(container) {
   const nextSched = rawNext && typeof rawNext === 'object'
     ? (rawNext.scheduled_date || rawNext.target_day || rawNext.id || 'Scheduled')
     : (rawNext || 'Unscheduled');
+  const nextSchedShort = nextSched === 'Unscheduled'
+    ? '—'
+    : (/^\d{4}-\d{2}-\d{2}/.test(String(nextSched)) ? String(nextSched).slice(5, 10).replace('-', '/') : String(nextSched));
   const nextNote = rawNext && typeof rawNext === 'object'
     ? `${rawNext.id} — ${rawNext.title || ''}`
     : 'Pick a slot in Calendar';
+  const activeKpi = ['files', 'videos', 'sched'].includes(state.overviewActiveKpi) ? state.overviewActiveKpi : 'files';
+  state.overviewActiveKpi = activeKpi;
 
   const workbench = Array.isArray(overview.active_workbench) ? overview.active_workbench : [];
   const recentPublished = Array.isArray(overview.recent_published) ? overview.recent_published : [];
@@ -1425,39 +1437,38 @@ async function renderOverview(container) {
         <h1>Home</h1>
         <p class="sub">See what needs files, what is ready to build, and your upcoming schedule.</p>
       </div>
-      <div class="head-acts">
+      <div class="head-acts ov-desktop-sync">
         <button type="button" class="btn btn-small" onclick="syncPipelineFromDisk()">Refresh Folders</button>
-        <button type="button" class="btn btn-primary btn-small" onclick="openCreateEpisodeModal()">+ New Video / Short</button>
       </div>
     </div>
 
-    <div class="ov-kpis">
-      <button type="button" class="ov-kpi" onclick="navigateTo('prompt-queue')">
-        <div>
-          <div class="k-label">Files Needed</div>
-          <div class="k-num">${pending}</div>
+    <div class="ov-kpis" id="ov-kpis">
+      <div class="ov-kpi" role="button" tabindex="0" data-kpi="files" data-route="prompt-queue" aria-expanded="${activeKpi === 'files' ? 'true' : 'false'}" onclick="handleOverviewKpiClick('files', 'prompt-queue', event)" onkeydown="handleOverviewKpiKey(event, 'files', 'prompt-queue')">
+        <div class="ov-kpi-main">
+          <div class="k-label"><span class="k-label-full">Files Needed</span><span class="k-label-short">Files</span></div>
+          <div class="k-num"><span class="k-num-full">${pending}</span><span class="k-num-short">${pending}</span></div>
           <div class="k-note" title="${escapeAttr(breakdownText)}">${escapeHtml(breakdownText)}</div>
         </div>
-        <span class="k-arrow">Prompts →</span>
-      </button>
+        <button type="button" class="k-arrow" onclick="event.stopPropagation(); navigateTo('prompt-queue')">Prompts →</button>
+      </div>
 
-      <button type="button" class="ov-kpi teal" onclick="navigateTo('episode-tracker')">
-        <div>
-          <div class="k-label">Videos in Progress</div>
-          <div class="k-num">${activeCount}</div>
+      <div class="ov-kpi teal" role="button" tabindex="0" data-kpi="videos" data-route="episode-tracker" aria-expanded="${activeKpi === 'videos' ? 'true' : 'false'}" onclick="handleOverviewKpiClick('videos', 'episode-tracker', event)" onkeydown="handleOverviewKpiKey(event, 'videos', 'episode-tracker')">
+        <div class="ov-kpi-main">
+          <div class="k-label"><span class="k-label-full">Videos in Progress</span><span class="k-label-short">Videos</span></div>
+          <div class="k-num"><span class="k-num-full">${activeCount}</span><span class="k-num-short">${activeCount}</span></div>
           <div class="k-note" title="${escapeAttr(activeBreakdown)}">${escapeHtml(activeBreakdown)}</div>
         </div>
-        <span class="k-arrow">My Videos →</span>
-      </button>
+        <button type="button" class="k-arrow" onclick="event.stopPropagation(); navigateTo('episode-tracker')">My Videos →</button>
+      </div>
 
-      <button type="button" class="ov-kpi coral sm-num" onclick="navigateTo('calendar')">
-        <div>
-          <div class="k-label">Next Scheduled</div>
-          <div class="k-num">${escapeHtml(nextSched)}</div>
+      <div class="ov-kpi coral sm-num" role="button" tabindex="0" data-kpi="sched" data-route="calendar" aria-expanded="${activeKpi === 'sched' ? 'true' : 'false'}" onclick="handleOverviewKpiClick('sched', 'calendar', event)" onkeydown="handleOverviewKpiKey(event, 'sched', 'calendar')">
+        <div class="ov-kpi-main">
+          <div class="k-label"><span class="k-label-full">Next Scheduled</span><span class="k-label-short">Sched</span></div>
+          <div class="k-num"><span class="k-num-full">${escapeHtml(nextSched)}</span><span class="k-num-short">${escapeHtml(nextSchedShort)}</span></div>
           <div class="k-note" title="${escapeAttr(nextNote)}">${escapeHtml(nextNote)}</div>
         </div>
-        <span class="k-arrow">Schedule →</span>
-      </button>
+        <button type="button" class="k-arrow" onclick="event.stopPropagation(); navigateTo('calendar')">Schedule →</button>
+      </div>
     </div>
 
     <section class="ov-card ov-preview-solo" aria-label="Episode preview">
@@ -1466,19 +1477,36 @@ async function renderOverview(container) {
 
     ${recentPublished.length ? `
       <div class="home-section-head">
-        <h2 style="font-size:1.05rem;">Recently Published</h2>
+        <h2 style="font-size:1.05rem;">Recently Published (Latest ${Math.min(5, recentPublished.length)})</h2>
         <button type="button" class="link-btn" onclick="navigateTo('publish-log')">Full Publish Log →</button>
       </div>
       <div class="tablewrap">
         <table>
-          <thead><tr><th>Date</th><th>Episode</th><th>Platform</th><th>Link</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Episode</th>
+              <th>Platform</th>
+              <th>Views</th>
+              <th>Watch Time</th>
+              <th>Link</th>
+            </tr>
+          </thead>
           <tbody>
-            ${recentPublished.map((r) => `
+            ${recentPublished.slice(0, 5).map((r) => `
               <tr>
-                <td>${escapeHtml(r.date || '—')}</td>
-                <td><strong>${escapeHtml(r.episode_id || '')}</strong> ${escapeHtml(r.title || '')}</td>
-                <td>${escapeHtml(r.platform || 'YouTube Shorts')}</td>
-                <td>${r.url ? `<a class="link-btn" href="${escapeAttr(r.url)}" target="_blank" rel="noopener">Watch</a>` : '—'}</td>
+                <td class="mono">${escapeHtml(r.date || r.published_at || '—')}</td>
+                <td><strong>${escapeHtml(r.episode_id || '')}</strong> · ${escapeHtml(r.title || '')}</td>
+                <td><span class="spec-chip">${escapeHtml(r.platform || 'YouTube Shorts')}</span></td>
+                <td>
+                  <strong>${escapeHtml(r.views ?? '—')}</strong>
+                  ${r.likes ? `<div style="font-size:0.72rem; color:var(--ink-muted);">${escapeHtml(r.likes)} likes</div>` : ''}
+                </td>
+                <td>
+                  <strong>${escapeHtml(r.watch_minutes || r.avg_view_pct || '—')}</strong>
+                  ${r.watch_minutes && r.avg_view_pct && r.avg_view_pct !== '—' ? `<div style="font-size:0.72rem; color:var(--ink-muted);">${escapeHtml(r.avg_view_pct)} avg</div>` : ''}
+                </td>
+                <td>${r.url ? `<a class="link-btn" href="${escapeAttr(r.url)}" target="_blank" rel="noopener">Watch ↗</a>` : '—'}</td>
               </tr>
             `).join('')}
           </tbody>
@@ -1486,6 +1514,53 @@ async function renderOverview(container) {
       </div>
     ` : ''}
   `;
+
+  if (recentPublished.length > 0 && (Date.now() - state.lastPublishLiveSyncAt) > 120000) {
+    state.lastPublishLiveSyncAt = Date.now();
+    apiJson('/api/publish-log?refresh=true', { silentLoader: true, forceNetwork: true })
+      .then((freshLog) => {
+        if (!Array.isArray(freshLog) || state.currentRoute !== 'overview') return;
+        const freshTop5 = freshLog.slice(0, 5);
+        if (JSON.stringify(freshTop5) !== JSON.stringify(recentPublished.slice(0, 5))) {
+          _apiGetCache.delete('/api/overview');
+          renderOverview(document.getElementById('screen-content'));
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function selectOverviewKpi(kpiKey) {
+  state.overviewActiveKpi = kpiKey;
+  const row = document.getElementById('ov-kpis');
+  if (!row) return;
+  row.querySelectorAll('.ov-kpi').forEach((card) => {
+    const isMatch = card.dataset.kpi === kpiKey;
+    card.setAttribute('aria-expanded', isMatch ? 'true' : 'false');
+  });
+}
+
+function handleOverviewKpiClick(kpiKey, route, event) {
+  if (event && event.target && event.target.closest('.k-arrow')) return;
+  if (window.innerWidth > 960) {
+    navigateTo(route);
+    return;
+  }
+  const row = document.getElementById('ov-kpis');
+  const card = row?.querySelector(`.ov-kpi[data-kpi="${kpiKey}"]`);
+  const isExpanded = card ? card.getAttribute('aria-expanded') === 'true' : state.overviewActiveKpi === kpiKey;
+  if (!isExpanded) {
+    selectOverviewKpi(kpiKey);
+    return;
+  }
+  navigateTo(route);
+}
+
+function handleOverviewKpiKey(event, kpiKey, route) {
+  if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
+  if (event.target && event.target.closest('.k-arrow')) return;
+  event.preventDefault();
+  handleOverviewKpiClick(kpiKey, route, event);
 }
 
 function selectOverviewEpisode(epId) {
@@ -1503,6 +1578,8 @@ function openTrackerForEpisode(epId) {
 }
 
 async function syncPipelineFromDisk() {
+  state.syncingFolders = true;
+  _syncMobileTopActions();
   try {
     const res = await apiJson('/api/episodes/sync', { method: 'POST' });
     showToast(`Synced ${res.synced_episodes ?? 0} episode(s) from disk`);
@@ -1510,6 +1587,9 @@ async function syncPipelineFromDisk() {
     await renderCurrentRoute();
   } catch (err) {
     showToast(err.message);
+  } finally {
+    state.syncingFolders = false;
+    _syncMobileTopActions();
   }
 }
 
@@ -1517,13 +1597,111 @@ async function syncPipelineFromDisk() {
    SCREEN 2: VIRAL TREND RADAR (SCANNER + LINK ANALYZER + WATCHLIST)
    ========================================================= */
 
+function _syncMobileTopActions() {
+  const bar = document.getElementById('mob-bar-acts');
+  const syncWrap = document.getElementById('mob-act-sync');
+  const scanWrap = document.getElementById('mob-act-scan');
+  const newWrap = document.getElementById('mob-act-new');
+  const syncLbl = document.getElementById('mob-sync-lbl');
+  const scanLbl = document.getElementById('mob-scan-lbl');
+  const newLbl = document.getElementById('mob-new-lbl');
+  const syncBtn = document.getElementById('mob-sync-folders-btn');
+  const scanBtn = document.getElementById('mob-scan-trends-btn');
+  if (!bar || !newWrap) return;
+
+  const onOverview = state.currentRoute === 'overview';
+  const onTrends = state.currentRoute === 'trend-radar';
+  if (syncWrap) {
+    syncWrap.classList.toggle('hidden', !onOverview);
+    syncWrap.classList.toggle('is-open', Boolean(onOverview && state.syncingFolders));
+  }
+  if (scanWrap) {
+    scanWrap.classList.toggle('hidden', !onTrends);
+    scanWrap.classList.toggle('is-open', Boolean(onTrends && state.trends.scanning));
+  }
+  bar.classList.remove('has-open');
+  newWrap.classList.remove('is-open');
+
+  if (syncLbl) {
+    syncLbl.textContent = state.syncingFolders ? 'Syncing...' : 'Refresh';
+  }
+  if (syncBtn) {
+    syncBtn.disabled = Boolean(state.syncingFolders);
+  }
+  if (scanLbl) {
+    scanLbl.textContent = state.trends.scanning ? 'Scanning...' : 'Scan';
+  }
+  if (scanBtn) {
+    scanBtn.disabled = Boolean(state.trends.scanning);
+  }
+  if (newLbl) {
+    newLbl.textContent = onTrends ? 'New' : 'New Short';
+  }
+}
+
+function handleMobActionClick(kind) {
+  if (kind === 'scan') {
+    triggerTrendScan();
+  } else if (kind === 'sync') {
+    syncPipelineFromDisk();
+  } else {
+    openCreateEpisodeModal();
+  }
+}
+
+function selectTrendNavTab(subtabName, sourceName = null) {
+  state.trends.subtab = subtabName;
+  if (sourceName !== null) {
+    state.trends.filterSource = sourceName;
+  }
+  saveUiState();
+  renderTrendRadar(document.getElementById('screen-content'), true);
+}
+
+let _trOutsideBound = false;
+function _bindTrendCompactOutsideClick() {
+  if (_trOutsideBound) return;
+  _trOutsideBound = true;
+  document.addEventListener('pointerdown', (e) => {
+    const bar = document.getElementById('tr-compact-bar');
+    if (!bar || !state.trends.expandedTool) return;
+    if (bar.contains(e.target)) return;
+    if (state.trends.expandedTool === 'search' && (state.trends.search || '').trim()) return;
+    toggleTrendCompactTool(null);
+  });
+}
+
+function toggleTrendCompactTool(toolName) {
+  const next = (!toolName || state.trends.expandedTool === toolName) ? null : toolName;
+  state.trends.expandedTool = next;
+  const bar = document.getElementById('tr-compact-bar');
+  if (!bar) return;
+  bar.classList.toggle('has-active', Boolean(next));
+  bar.querySelectorAll('.tr-tool-item[data-tool]').forEach((el) => {
+    const isOpen = el.dataset.tool === next;
+    el.classList.toggle('is-open', isOpen);
+    const chip = el.querySelector('.tr-tool-chip');
+    if (chip) chip.setAttribute('aria-expanded', String(isOpen));
+  });
+  if (next) {
+    setTimeout(() => {
+      const target = bar.querySelector(`.tr-tool-item[data-tool="${next}"] select, .tr-tool-item[data-tool="${next}"] input`);
+      if (target) target.focus({ preventScroll: true });
+    }, 60);
+  }
+}
+
 let trendSearchTimer = null;
-function debouncedTrendSearch(val) {
+function debouncedTrendSearch(val, source = 'mobile') {
   state.trends.search = val;
+  if (source === 'mobile') {
+    state.trends.expandedTool = 'search';
+  }
   clearTimeout(trendSearchTimer);
   trendSearchTimer = setTimeout(async () => {
     await renderTrendRadar(document.getElementById('screen-content'), true);
-    const inp = document.getElementById('trend-search-input');
+    const targetId = source === 'desktop' ? 'trend-search-desktop' : 'trend-search-mobile';
+    const inp = document.getElementById(targetId) || document.getElementById('trend-search-desktop') || document.getElementById('trend-search-mobile');
     if (inp) {
       inp.focus();
       inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -1570,13 +1748,34 @@ async function renderTrendRadar(container, skipFetch = false) {
     state.trends.seen_count = Number(res.seen_count || 0);
   }
 
-  const { items, watchlist, capabilities, last_scan_at, seen_count, subtab, filterSource, sortBy, minMult, displayLimit, search, scanning } = state.trends;
+  const { items, watchlist, capabilities, seen_count, subtab, filterSource, sortBy, minMult, displayLimit, search, scanning, expandedTool } = state.trends;
   const q = (search || '').trim().toLowerCase();
+  const activeTool = expandedTool || (q ? 'search' : null);
+  const sortLabelMap = {
+    shorts_top: 'Shorts',
+    views_desc: 'Views',
+    multiple_desc: 'Viral x',
+    newest: 'Newest'
+  };
+  const activeLimit = Number(displayLimit ?? watchlist.display_limit ?? 20);
+  const sortChipLabel = sortLabelMap[sortBy || 'shorts_top'] || 'Sort';
+  const multChipLabel = minMult > 0 ? `${minMult}x+` : 'Score';
+  const limitChipLabel = activeLimit === 0 ? 'All' : `Top ${activeLimit}`;
+  const searchChipLabel = q ? `"${q.slice(0, 8)}${q.length > 8 ? '…' : ''}"` : 'Search';
+  const activeSourceFilter = ['all', 'youtube_most_popular', 'manual', 'direct_edited'].includes(filterSource)
+    ? filterSource
+    : 'all';
+  const mainFeedItems = items.filter((item) => !item.direct_episode_id);
+  const directEditedItems = items.filter((item) => Boolean(item.direct_episode_id));
 
   const filtered = items.filter((item) => {
-    if (filterSource === 'shorts_only' && !isShortTrendItem(item)) return false;
-    else if (filterSource === 'manual' && item.source !== 'manual_link' && item.source !== 'manual_idea') return false;
-    else if (!['all', 'shorts_only', 'manual'].includes(filterSource) && item.source !== filterSource) return false;
+    if (activeSourceFilter === 'direct_edited') {
+      if (!item.direct_episode_id) return false;
+    } else {
+      if (item.direct_episode_id) return false;
+      if (activeSourceFilter === 'manual' && item.source !== 'manual_link' && item.source !== 'manual_idea') return false;
+      if (activeSourceFilter === 'youtube_most_popular' && item.source !== 'youtube_most_popular') return false;
+    }
     if (minMult > 0 && Number(item.multiple || 0) < minMult) return false;
     if (q) {
       const hay = `${item.title || ''} ${item.channel || ''} ${item.formula || ''} ${item.audio_cue || ''} ${item.why_it_worked || ''}`.toLowerCase();
@@ -1608,7 +1807,6 @@ async function renderTrendRadar(container, skipFetch = false) {
     return bm - am;
   });
 
-  const activeLimit = Number(displayLimit ?? watchlist.display_limit ?? 20);
   const shownItems = (activeLimit > 0) ? filtered.slice(0, activeLimit) : filtered;
   const hiddenByLimit = Math.max(0, filtered.length - shownItems.length);
 
@@ -1774,40 +1972,122 @@ async function renderTrendRadar(container, skipFetch = false) {
         </section>
       </div>
     `;
-  } else {
+  }
+  const showFeedControls = subtab === 'feed';
+  const navBarHtml = `
+    <div class="tr-nav-row" id="tr-nav-row" role="tablist" aria-label="Trending ideas views and filters">
+      <button type="button" class="tr-nav-pill" data-nav-key="feed:all" role="tab" aria-pressed="${subtab === 'feed' && activeSourceFilter === 'all'}" title="All Trending (${mainFeedItems.length})" onclick="selectTrendNavTab('feed', 'all')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <span class="tr-nav-lbl">All (${mainFeedItems.length})</span>
+      </button>
+      <button type="button" class="tr-nav-pill" data-nav-key="feed:youtube_most_popular" role="tab" aria-pressed="${subtab === 'feed' && activeSourceFilter === 'youtube_most_popular'}" title="YT Trending" onclick="selectTrendNavTab('feed', 'youtube_most_popular')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c.5 4-2 6-2 9a4 4 0 0 0 8 0c0-2-1-4-3-6 2 0 5 2.5 5 6.5A7 7 0 1 1 6 12c0-3 2-6 6-10Z"/></svg>
+        <span class="tr-nav-lbl">YT Trending</span>
+      </button>
+      <button type="button" class="tr-nav-pill" data-nav-key="feed:manual" role="tab" aria-pressed="${subtab === 'feed' && activeSourceFilter === 'manual'}" title="Manual Links &amp; Ideas" onclick="selectTrendNavTab('feed', 'manual')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span class="tr-nav-lbl">Manual</span>
+      </button>
+      <button type="button" class="tr-nav-pill" data-nav-key="feed:direct_edited" role="tab" aria-pressed="${subtab === 'feed' && activeSourceFilter === 'direct_edited'}" title="Direct Edit (${directEditedItems.length})" onclick="selectTrendNavTab('feed', 'direct_edited')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 9l5 3-5 3V9Z"/></svg>
+        <span class="tr-nav-lbl">Direct Edit (${directEditedItems.length})</span>
+      </button>
+      <button type="button" class="tr-nav-pill is-sep" data-nav-key="analyze" role="tab" aria-pressed="${subtab === 'analyze'}" title="Analyze Link / Audio" onclick="selectTrendNavTab('analyze')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+        <span class="tr-nav-lbl">Analyze Link</span>
+      </button>
+      <button type="button" class="tr-nav-pill" data-nav-key="watchlist" role="tab" aria-pressed="${subtab === 'watchlist'}" title="Channels &amp; Settings" onclick="selectTrendNavTab('watchlist')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+        <span class="tr-nav-lbl">Channels &amp; Settings</span>
+      </button>
+    </div>
+  `;
+
+  if (showFeedControls) {
     bodyHtml = `
       <div class="toolbar">
-        <div class="seg" role="group" aria-label="Trend source filter">
-          <button type="button" aria-pressed="${filterSource === 'all'}" onclick="state.trends.filterSource='all'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">All</button>
-          <button type="button" aria-pressed="${filterSource === 'shorts_only'}" onclick="state.trends.filterSource='shorts_only'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Shorts</button>
-          <button type="button" aria-pressed="${filterSource === 'youtube_most_popular'}" onclick="state.trends.filterSource='youtube_most_popular'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">YT Trending</button>
-          <button type="button" aria-pressed="${filterSource === 'watchlist_outlier'}" onclick="state.trends.filterSource='watchlist_outlier'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Outliers</button>
-          <button type="button" aria-pressed="${filterSource === 'niche_search'}" onclick="state.trends.filterSource='niche_search'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Search</button>
-          <button type="button" aria-pressed="${filterSource === 'manual'}" onclick="state.trends.filterSource='manual'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Manual</button>
+        <div class="desktop-only-filters">
+          <select aria-label="Sort trends" onchange="state.trends.sortBy=this.value; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
+            <option value="shorts_top" ${sortBy === 'shorts_top' ? 'selected' : ''}>Sort: Shorts First (Top Views)</option>
+            <option value="views_desc" ${sortBy === 'views_desc' ? 'selected' : ''}>Sort: Highest Views First</option>
+            <option value="multiple_desc" ${sortBy === 'multiple_desc' ? 'selected' : ''}>Sort: Viral Score (x)</option>
+            <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>Sort: Newest Added</option>
+          </select>
+          <select aria-label="Filter by viral score" onchange="state.trends.minMult=Number(this.value); saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
+            <option value="0" ${minMult === 0 ? 'selected' : ''}>Any Viral Score</option>
+            <option value="2" ${minMult === 2 ? 'selected' : ''}>2.0x+ Breakouts</option>
+            <option value="3" ${minMult === 3 ? 'selected' : ''}>3.0x+ Viral Spikes</option>
+          </select>
+          <select aria-label="Videos to display" onchange="setTrendDisplayLimit(Number(this.value))" title="Choose how many top trending videos appear on dashboard">
+            <option value="10" ${activeLimit === 10 ? 'selected' : ''}>Show Top 10</option>
+            <option value="20" ${activeLimit === 20 ? 'selected' : ''}>Show Top 20</option>
+            <option value="30" ${activeLimit === 30 ? 'selected' : ''}>Show Top 30</option>
+            <option value="50" ${activeLimit === 50 ? 'selected' : ''}>Show Top 50</option>
+            <option value="0" ${activeLimit === 0 ? 'selected' : ''}>Show All (${filtered.length})</option>
+          </select>
+          <input type="search" id="trend-search-desktop" placeholder="Search hook, song, creator..." value="${escapeAttr(search)}" oninput="debouncedTrendSearch(this.value, 'desktop')" style="flex:1; min-width:170px;" />
         </div>
 
-        <select aria-label="Sort trends" onchange="state.trends.sortBy=this.value; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
-          <option value="shorts_top" ${sortBy === 'shorts_top' ? 'selected' : ''}>Sort: Shorts First (Top Views)</option>
-          <option value="views_desc" ${sortBy === 'views_desc' ? 'selected' : ''}>Sort: Highest Views First</option>
-          <option value="multiple_desc" ${sortBy === 'multiple_desc' ? 'selected' : ''}>Sort: Viral Score (x)</option>
-          <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>Sort: Newest Added</option>
-        </select>
+        <div class="tr-compact-bar mobile-only-compact ${activeTool ? 'has-active' : ''}" id="tr-compact-bar">
+          <div class="tr-tool-item ${activeTool === 'sort' ? 'is-open' : ''} ${(sortBy && sortBy !== 'shorts_top') ? 'has-val' : ''}" data-tool="sort">
+            <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'sort'}" title="Sort order" onclick="toggleTrendCompactTool('sort')">
+              <svg viewBox="0 0 24 24"><path d="M3 6h13M3 12h9M3 18h5M17 8v10M14 15l3 3 3-3"/></svg>
+              <span class="tr-tool-lbl">${escapeHtml(sortChipLabel)}</span>
+            </button>
+            <div class="tr-tool-ctrl">
+              <select aria-label="Sort trends" onchange="state.trends.sortBy=this.value; state.trends.expandedTool=null; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
+                <option value="shorts_top" ${sortBy === 'shorts_top' ? 'selected' : ''}>Sort: Shorts First (Top Views)</option>
+                <option value="views_desc" ${sortBy === 'views_desc' ? 'selected' : ''}>Sort: Highest Views First</option>
+                <option value="multiple_desc" ${sortBy === 'multiple_desc' ? 'selected' : ''}>Sort: Viral Score (x)</option>
+                <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>Sort: Newest Added</option>
+              </select>
+              <button type="button" class="tr-tool-close" aria-label="Collapse sort" onclick="toggleTrendCompactTool(null)">×</button>
+            </div>
+          </div>
 
-        <select aria-label="Filter by viral score" onchange="state.trends.minMult=Number(this.value); saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
-          <option value="0" ${minMult === 0 ? 'selected' : ''}>Any Viral Score</option>
-          <option value="2" ${minMult === 2 ? 'selected' : ''}>2.0x+ Breakouts</option>
-          <option value="3" ${minMult === 3 ? 'selected' : ''}>3.0x+ Viral Spikes</option>
-        </select>
+          <div class="tr-tool-item ${activeTool === 'mult' ? 'is-open' : ''} ${minMult > 0 ? 'has-val' : ''}" data-tool="mult">
+            <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'mult'}" title="Filter by viral score" onclick="toggleTrendCompactTool('mult')">
+              <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span class="tr-tool-lbl">${escapeHtml(multChipLabel)}</span>
+            </button>
+            <div class="tr-tool-ctrl">
+              <select aria-label="Filter by viral score" onchange="state.trends.minMult=Number(this.value); state.trends.expandedTool=null; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">
+                <option value="0" ${minMult === 0 ? 'selected' : ''}>Any Viral Score</option>
+                <option value="2" ${minMult === 2 ? 'selected' : ''}>2.0x+ Breakouts</option>
+                <option value="3" ${minMult === 3 ? 'selected' : ''}>3.0x+ Viral Spikes</option>
+              </select>
+              <button type="button" class="tr-tool-close" aria-label="Collapse viral score" onclick="toggleTrendCompactTool(null)">×</button>
+            </div>
+          </div>
 
-        <select aria-label="Videos to display" onchange="setTrendDisplayLimit(Number(this.value))" title="Choose how many top trending videos appear on dashboard">
-          <option value="10" ${activeLimit === 10 ? 'selected' : ''}>Show Top 10</option>
-          <option value="20" ${activeLimit === 20 ? 'selected' : ''}>Show Top 20</option>
-          <option value="30" ${activeLimit === 30 ? 'selected' : ''}>Show Top 30</option>
-          <option value="50" ${activeLimit === 50 ? 'selected' : ''}>Show Top 50</option>
-          <option value="0" ${activeLimit === 0 ? 'selected' : ''}>Show All (${filtered.length})</option>
-        </select>
+          <div class="tr-tool-item ${activeTool === 'limit' ? 'is-open' : ''}" data-tool="limit">
+            <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'limit'}" title="Videos to display" onclick="toggleTrendCompactTool('limit')">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="14" y2="13"/></svg>
+              <span class="tr-tool-lbl">${escapeHtml(limitChipLabel)}</span>
+            </button>
+            <div class="tr-tool-ctrl">
+              <select aria-label="Videos to display" onchange="state.trends.expandedTool=null; setTrendDisplayLimit(Number(this.value))" title="Choose how many top trending videos appear on dashboard">
+                <option value="10" ${activeLimit === 10 ? 'selected' : ''}>Show Top 10</option>
+                <option value="20" ${activeLimit === 20 ? 'selected' : ''}>Show Top 20</option>
+                <option value="30" ${activeLimit === 30 ? 'selected' : ''}>Show Top 30</option>
+                <option value="50" ${activeLimit === 50 ? 'selected' : ''}>Show Top 50</option>
+                <option value="0" ${activeLimit === 0 ? 'selected' : ''}>Show All (${filtered.length})</option>
+              </select>
+              <button type="button" class="tr-tool-close" aria-label="Collapse display count" onclick="toggleTrendCompactTool(null)">×</button>
+            </div>
+          </div>
 
-        <input type="search" id="trend-search-input" placeholder="Search hook, song, creator..." value="${escapeAttr(search)}" oninput="debouncedTrendSearch(this.value)" style="flex:1; min-width:160px;" />
+          <div class="tr-tool-item ${activeTool === 'search' ? 'is-open' : ''} ${q ? 'has-val' : ''}" data-tool="search">
+            <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'search'}" title="Search trends" onclick="toggleTrendCompactTool('search')">
+              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="tr-tool-lbl">${escapeHtml(searchChipLabel)}</span>
+            </button>
+            <div class="tr-tool-ctrl">
+              <input type="search" id="trend-search-mobile" placeholder="Search hook, song, creator..." value="${escapeAttr(search)}" oninput="debouncedTrendSearch(this.value, 'mobile')" />
+              <button type="button" class="tr-tool-close" aria-label="Clear or collapse search" onclick="if((state.trends.search||'').trim()){debouncedTrendSearch('', 'mobile');}else{toggleTrendCompactTool(null);}">×</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       ${hiddenByLimit > 0 ? `
@@ -1857,9 +2137,15 @@ async function renderTrendRadar(container, skipFetch = false) {
                     ${item.adapted_episode_id ? `<button type="button" class="link-btn" data-eid="${escapeAttr(item.adapted_episode_id)}" onclick="openScriptByEpisode(this.dataset.eid)">Open ${escapeHtml(item.adapted_episode_id)} →</button>` : ''}
                   </div>
                   <div class="tr-foot-acts">
-                    <button type="button" class="btn btn-small" data-tid="${escapeAttr(item.id)}" onclick="startDirectEditFromTrend(this.dataset.tid, this)">
-                      Direct Edit
-                    </button>
+                    ${item.direct_episode_id ? `
+                      <button type="button" class="btn btn-teal btn-small" data-eid="${escapeAttr(item.direct_episode_id)}" onclick="openDirectEpisodeInStudio(this.dataset.eid)">
+                        Open Editor (${escapeHtml(item.direct_episode_id)}) →
+                      </button>
+                    ` : `
+                      <button type="button" class="btn btn-small" data-tid="${escapeAttr(item.id)}" onclick="startDirectEditFromTrend(this.dataset.tid, this)">
+                        Direct Edit
+                      </button>
+                    `}
                     <button type="button" class="btn btn-primary btn-small" data-tid="${escapeAttr(item.id)}" onclick="openAdaptTrendModal(this.dataset.tid)">
                       ${item.adapted_episode_id ? 'Write Another Version' : 'Turn Into Script →'}
                     </button>
@@ -1873,10 +2159,14 @@ async function renderTrendRadar(container, skipFetch = false) {
         <div class="panel" style="margin-top:var(--s4);">
           <div class="calm">
             <div class="pegrow"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-            <p><strong>${items.length ? 'No trends match the active filters.' : 'Trend Radar is ready to scan.'}</strong> Run a live scan of YouTube Trending + your Watchlist creators, or paste any Instagram/YouTube viral link to reverse-engineer it.</p>
+            <p>${activeSourceFilter === 'direct_edited'
+              ? '<strong>No Direct Edited videos yet.</strong> Click <strong>Direct Edit</strong> on any video in All to edit it directly without AI.'
+              : `<strong>${mainFeedItems.length ? 'No trends match the active filters.' : 'Trend Radar is ready to scan.'}</strong> Run a live scan of YouTube Trending + your Watchlist creators, or paste any Instagram/YouTube viral link to reverse-engineer it.`}</p>
             <div class="acts">
-              <button type="button" class="btn btn-primary" ${scanning ? 'disabled' : ''} onclick="triggerTrendScan()">${scanning ? 'Scanning...' : 'Scan Trends Now'}</button>
-              <button type="button" class="btn" onclick="state.trends.subtab='analyze'; renderTrendRadar(document.getElementById('screen-content'), true)">+ Analyze Link / Song Idea</button>
+              ${activeSourceFilter === 'direct_edited'
+                ? `<button type="button" class="btn btn-primary" onclick="state.trends.filterSource='all'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Browse All Videos</button>`
+                : `<button type="button" class="btn btn-primary" ${scanning ? 'disabled' : ''} onclick="triggerTrendScan()">${scanning ? 'Scanning...' : 'Scan Trends Now'}</button>
+                   <button type="button" class="btn" onclick="state.trends.subtab='analyze'; renderTrendRadar(document.getElementById('screen-content'), true)">+ Analyze Link / Song Idea</button>`}
             </div>
           </div>
         </div>
@@ -1884,37 +2174,48 @@ async function renderTrendRadar(container, skipFetch = false) {
     `;
   }
 
-  container.innerHTML = `
-    <div class="cal-top-strip">
-      <div>
-        <h1>Trending Ideas</h1>
-        <p class="sub">Spot fresh trending videos &amp; songs (already-shown videos are skipped on next scan).</p>
-      </div>
-      <div class="head-acts">
-        ${seen_count > 0 ? `<button type="button" class="btn btn-small" onclick="clearSeenTrends()" title="Allow previously shown videos to appear again on next scan">Reset Seen (${seen_count})</button>` : ''}
-        <button type="button" class="btn btn-small" onclick="state.trends.subtab='analyze'; renderTrendRadar(document.getElementById('screen-content'), true)">+ Analyze Link / Song</button>
-        <button type="button" class="btn btn-primary btn-small" id="btn-scan-trends" ${scanning ? 'disabled' : ''} onclick="triggerTrendScan()">
-          ${scanning ? 'Scanning Live...' : 'Scan New Trends'}
-        </button>
-      </div>
-    </div>
-
-    <div class="cal-kpi-pills" style="margin-bottom:var(--s3);">
-      <span class="cal-stat-pill">${last_scan_at ? `Last scan: ${escapeHtml(last_scan_at)}` : 'Not scanned yet'}</span>
-      <span class="cal-stat-pill is-teal"><i class="dot"></i> ${spikesCount} breakout spike(s)</span>
-      <span class="cal-stat-pill">${seen_count} previously seen hidden</span>
-      <span class="cal-stat-pill">${capabilities.gemini_api_configured ? 'Gemini AI Connected' : 'Manual Prompt Mode'}</span>
-      ${Number(watchlist.auto_scan_hours || 0) > 0 ? `<span class="cal-stat-pill">Auto-scan: Every ${watchlist.auto_scan_hours}h</span>` : ''}
-    </div>
-
-    <div class="seg" role="tablist" aria-label="Trend Radar sections" style="margin-bottom:var(--s3);">
-      <button type="button" role="tab" aria-pressed="${subtab === 'feed'}" onclick="state.trends.subtab='feed'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Trending Feed (${items.length})</button>
-      <button type="button" role="tab" aria-pressed="${subtab === 'analyze'}" onclick="state.trends.subtab='analyze'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Analyze Link / Audio</button>
-      <button type="button" role="tab" aria-pressed="${subtab === 'watchlist'}" onclick="state.trends.subtab='watchlist'; saveUiState(); renderTrendRadar(document.getElementById('screen-content'), true)">Channels &amp; Settings</button>
-    </div>
-
-    ${bodyHtml}
+  const existingShell = container.querySelector('#tr-radar-shell');
+  const headActsHtml = `
+    ${seen_count > 0 ? `<button type="button" class="btn btn-small" onclick="clearSeenTrends()" title="Allow previously shown videos to appear again on next scan">Reset Seen (${seen_count})</button>` : ''}
+    <button type="button" class="btn btn-primary btn-small trend-desktop-scan" id="btn-scan-trends" ${scanning ? 'disabled' : ''} onclick="triggerTrendScan()">
+      ${scanning ? 'Scanning Live...' : 'Scan New Trends'}
+    </button>
   `;
+
+  if (existingShell) {
+    const actsEl = container.querySelector('#tr-head-acts');
+    if (actsEl) actsEl.innerHTML = headActsHtml;
+    const navRow = container.querySelector('#tr-nav-row');
+    if (navRow) {
+      const activeKey = subtab === 'feed' ? `feed:${activeSourceFilter}` : subtab;
+      navRow.querySelectorAll('.tr-nav-pill[data-nav-key]').forEach((btn) => {
+        const key = btn.dataset.navKey;
+        btn.setAttribute('aria-pressed', String(key === activeKey));
+        const lbl = btn.querySelector('.tr-nav-lbl');
+        if (lbl && key === 'feed:all') lbl.textContent = `All (${mainFeedItems.length})`;
+        if (lbl && key === 'feed:direct_edited') lbl.textContent = `Direct Edit (${directEditedItems.length})`;
+      });
+    }
+    const bodyEl = container.querySelector('#tr-radar-body');
+    if (bodyEl) bodyEl.innerHTML = bodyHtml;
+  } else {
+    container.innerHTML = `
+      <div id="tr-radar-shell">
+        <div class="cal-top-strip">
+          <div>
+            <h1>Trending Ideas</h1>
+          </div>
+          <div class="head-acts" id="tr-head-acts">
+            ${headActsHtml}
+          </div>
+        </div>
+        ${navBarHtml}
+        <div id="tr-radar-body">${bodyHtml}</div>
+      </div>
+    `;
+  }
+  _bindTrendCompactOutsideClick();
+  _syncMobileTopActions();
 }
 
 async function setTrendDisplayLimit(val) {
@@ -2310,8 +2611,8 @@ function groupPromptsByEpisode(prompts) {
   return Array.from(map.values());
 }
 
-async function renderPromptQueue(container) {
-  const { status, type, episodeId, search } = state.promptFilters;
+async function renderPromptQueue(container, partialOnly = false) {
+  const { status, type, episodeId, search, expandedTool } = state.promptFilters;
   const params = new URLSearchParams();
   if (status) params.set('status', status);
   if (episodeId) params.set('episode_id', episodeId);
@@ -2402,7 +2703,7 @@ async function renderPromptQueue(container) {
     const scenes = Array.from(grp.scenesMap.values());
 
     return `
-      <section id="tracker-ep-${escapeAttr(ep.id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
+      <section id="queue-ep-${escapeAttr(grp.episode_id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
         <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(grp.episode_id)}" onclick="toggleEpisodeGroup(this.dataset.eid)">
           <div>
             <div class="ep-title-row">
@@ -2475,26 +2776,36 @@ async function renderPromptQueue(container) {
     </div>
   ` : '';
 
-  container.innerHTML = `
-    <div class="page-head">
-      <div>
-        <h1>Prompts &amp; Files</h1>
-        <p class="sub">Copy prompts into Gemini or Flow, then select your images, videos, or voice files (or a .zip) to match them automatically.</p>
-      </div>
-      <div class="head-acts">
-        <button type="button" class="btn btn-small" onclick="openBulkUploadModal(state.promptFilters.episodeId)">Upload Multiple Files</button>
-        <button type="button" class="btn btn-small" onclick="navigateTo('script-viewer')">Scripts &amp; AI</button>
-        <button type="button" class="btn btn-small" onclick="navigateTo('episode-tracker')">My Videos →</button>
-      </div>
+  const mediaChipLabel = type === 'image'
+    ? `Image (${cntImg})`
+    : type === 'video'
+      ? `Video (${cntVid})`
+      : type === 'voice'
+        ? `Voice (${cntVoice})`
+        : `All Media (${cntAll})`;
+  const epChipLabel = episodeId === 'all' ? `Episodes (${state.episodes.length})` : episodeId;
+  const pqSearchLabel = search ? search : 'Search';
+  const activeTool = expandedTool || null;
+
+  const pqNavHtml = `
+    <div class="tr-nav-row pq-nav-row" id="pq-nav-row" role="tablist" aria-label="Prompt status filter">
+      <button type="button" class="tr-nav-pill" data-pq-status="pending" aria-pressed="${status === 'pending'}" onclick="setPromptStatusFilter('pending')">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+        <span class="tr-nav-lbl">Needed</span>
+      </button>
+      <button type="button" class="tr-nav-pill" data-pq-status="fulfilled" aria-pressed="${status === 'fulfilled'}" onclick="setPromptStatusFilter('fulfilled')">
+        <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+        <span class="tr-nav-lbl">Done</span>
+      </button>
+      <button type="button" class="tr-nav-pill" data-pq-status="all" aria-pressed="${status === 'all'}" onclick="setPromptStatusFilter('all')">
+        <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        <span class="tr-nav-lbl">All</span>
+      </button>
     </div>
+  `;
 
-    <div class="toolbar">
-      <div class="seg" role="group" aria-label="Prompt status filter">
-        <button type="button" aria-pressed="${status === 'pending'}" onclick="setPromptStatusFilter('pending')">Needed</button>
-        <button type="button" aria-pressed="${status === 'fulfilled'}" onclick="setPromptStatusFilter('fulfilled')">Done</button>
-        <button type="button" aria-pressed="${status === 'all'}" onclick="setPromptStatusFilter('all')">All</button>
-      </div>
-
+  const pqFiltersHtml = `
+    <div class="desktop-only-filters pq-desktop-filters">
       <select aria-label="Filter by media type" onchange="setPromptTypeFilter(this.value)">
         <option value="all" ${type === 'all' ? 'selected' : ''}>All Media (${cntAll})</option>
         <option value="image" ${type === 'image' ? 'selected' : ''}>Image (${cntImg})</option>
@@ -2506,7 +2817,7 @@ async function renderPromptQueue(container) {
         ${epSelectOptions}
       </select>
 
-      <input type="search" id="prompt-search-input" placeholder="Search scene or prompt..." value="${escapeAttr(search)}" oninput="debouncedPromptSearch(this.value)" style="flex:1; min-width:160px;" />
+      <input type="search" id="prompt-search-desktop" placeholder="Search scene or prompt..." value="${escapeAttr(search)}" oninput="debouncedPromptSearch(this.value, 'desktop')" style="flex:1; min-width:160px;" />
 
       ${pagedGroups.length > 1 ? `
         <button type="button" class="btn btn-small" onclick="toggleAllVisibleEpisodes(${pagedGroups.every((g) => state.expandedEpisodeIds.has(g.episode_id)) ? 'false' : 'true'})">
@@ -2515,6 +2826,50 @@ async function renderPromptQueue(container) {
       ` : ''}
     </div>
 
+    <div class="tr-compact-bar mobile-only-compact ${activeTool ? 'has-active' : ''}" id="pq-compact-bar">
+      <div class="tr-tool-item ${activeTool === 'media' ? 'is-open' : ''} ${type !== 'all' ? 'has-val' : ''}" data-tool="media">
+        <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'media'}" title="Filter by media type" onclick="togglePromptCompactTool('media')">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 16l-5-5-4 4-3-3-6 5"/></svg>
+          <span class="tr-tool-lbl">${escapeHtml(mediaChipLabel)}</span>
+        </button>
+        <div class="tr-tool-ctrl">
+          <select aria-label="Filter by media type" onchange="setPromptTypeFilter(this.value)">
+            <option value="all" ${type === 'all' ? 'selected' : ''}>All Media (${cntAll})</option>
+            <option value="image" ${type === 'image' ? 'selected' : ''}>Image (${cntImg})</option>
+            <option value="video" ${type === 'video' ? 'selected' : ''}>Video (${cntVid})</option>
+            <option value="voice" ${type === 'voice' ? 'selected' : ''}>Voice (${cntVoice})</option>
+          </select>
+          <button type="button" class="tr-tool-close" aria-label="Collapse media filter" onclick="togglePromptCompactTool(null)">×</button>
+        </div>
+      </div>
+
+      <div class="tr-tool-item ${activeTool === 'episode' ? 'is-open' : ''} ${episodeId !== 'all' ? 'has-val' : ''}" data-tool="episode">
+        <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'episode'}" title="Jump to episode" onclick="togglePromptCompactTool('episode')">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="14" y2="13"/></svg>
+          <span class="tr-tool-lbl">${escapeHtml(epChipLabel)}</span>
+        </button>
+        <div class="tr-tool-ctrl">
+          <select aria-label="Jump to episode" onchange="setPromptEpisodeFilter(this.value)">
+            ${epSelectOptions}
+          </select>
+          <button type="button" class="tr-tool-close" aria-label="Collapse episode filter" onclick="togglePromptCompactTool(null)">×</button>
+        </div>
+      </div>
+
+      <div class="tr-tool-item ${activeTool === 'search' ? 'is-open' : ''} ${search ? 'has-val' : ''}" data-tool="search">
+        <button type="button" class="tr-tool-chip" aria-expanded="${activeTool === 'search'}" title="Search scene or prompt" onclick="togglePromptCompactTool('search')">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span class="tr-tool-lbl">${escapeHtml(pqSearchLabel)}</span>
+        </button>
+        <div class="tr-tool-ctrl">
+          <input type="search" id="prompt-search-mobile" placeholder="Search scene or prompt..." value="${escapeAttr(search)}" oninput="debouncedPromptSearch(this.value, 'mobile')" />
+          <button type="button" class="tr-tool-close" aria-label="Clear or collapse search" onclick="if((state.promptFilters.search||'').trim()){debouncedPromptSearch('', 'mobile');}else{togglePromptCompactTool(null);}">×</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const pqBodyHtml = `
     <div class="drop" id="queue-zip-drop" role="button" tabindex="0"
       onclick="document.getElementById('inline-bulk-files').click()"
       onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();document.getElementById('inline-bulk-files').click();}"
@@ -2557,6 +2912,44 @@ async function renderPromptQueue(container) {
       </div>
     `}
   `;
+
+  const existingShell = partialOnly ? container.querySelector('#pq-shell') : null;
+  const existingFilterSlot = existingShell?.querySelector('#pq-filter-slot');
+  const existingBody = existingShell?.querySelector('#pq-body');
+  const existingNav = existingShell?.querySelector('#pq-nav-row');
+
+  if (existingShell && existingFilterSlot && existingBody && existingNav) {
+    existingNav.querySelectorAll('.tr-nav-pill').forEach((btn) => {
+      const isActive = btn.dataset.pqStatus === status;
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+    existingFilterSlot.innerHTML = pqFiltersHtml;
+    existingBody.innerHTML = pqBodyHtml;
+  } else {
+    container.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1>Prompts &amp; Files</h1>
+          <p class="sub">Copy prompts into Gemini or Flow, then select your images, videos, or voice files (or a .zip) to match them automatically.</p>
+        </div>
+        <div class="head-acts pq-head-acts">
+          <button type="button" class="btn btn-small" onclick="openBulkUploadModal(state.promptFilters.episodeId)">Upload Multiple Files</button>
+          <button type="button" class="btn btn-small" onclick="navigateTo('script-viewer')">Scripts &amp; AI</button>
+          <button type="button" class="btn btn-small" onclick="navigateTo('episode-tracker')">My Videos →</button>
+        </div>
+      </div>
+
+      <div id="pq-shell">
+        <div class="toolbar pq-toolbar-shell">
+          ${pqNavHtml}
+          <div id="pq-filter-slot" class="pq-filter-slot">${pqFiltersHtml}</div>
+        </div>
+        <div id="pq-body">${pqBodyHtml}</div>
+      </div>
+    `;
+  }
+
+  _bindPromptCompactOutsideClick();
 
   if (state.justPeggedIds.size) {
     setTimeout(() => { state.justPeggedIds.clear(); }, 900);
@@ -2652,14 +3045,51 @@ function renderPromptAccordionRow(p, chevSvg) {
   `;
 }
 
+let _pqOutsideBound = false;
+function _bindPromptCompactOutsideClick() {
+  if (_pqOutsideBound) return;
+  _pqOutsideBound = true;
+  document.addEventListener('pointerdown', (e) => {
+    const bar = document.getElementById('pq-compact-bar');
+    if (!bar || !state.promptFilters.expandedTool) return;
+    if (bar.contains(e.target)) return;
+    if (state.promptFilters.expandedTool === 'search' && (state.promptFilters.search || '').trim()) return;
+    togglePromptCompactTool(null);
+  });
+}
+
+function togglePromptCompactTool(toolName) {
+  const next = (!toolName || state.promptFilters.expandedTool === toolName) ? null : toolName;
+  state.promptFilters.expandedTool = next;
+  const bar = document.getElementById('pq-compact-bar');
+  if (!bar) return;
+  bar.classList.toggle('has-active', Boolean(next));
+  bar.querySelectorAll('.tr-tool-item[data-tool]').forEach((el) => {
+    const isOpen = el.dataset.tool === next;
+    el.classList.toggle('is-open', isOpen);
+    const chip = el.querySelector('.tr-tool-chip');
+    if (chip) chip.setAttribute('aria-expanded', String(isOpen));
+  });
+  if (next) {
+    setTimeout(() => {
+      const target = bar.querySelector(`.tr-tool-item[data-tool="${next}"] select, .tr-tool-item[data-tool="${next}"] input`);
+      if (target) target.focus({ preventScroll: true });
+    }, 60);
+  }
+}
+
 let promptSearchTimer = null;
-function debouncedPromptSearch(val) {
+function debouncedPromptSearch(val, source = 'mobile') {
   state.promptFilters.search = val;
+  if (source === 'mobile') {
+    state.promptFilters.expandedTool = 'search';
+  }
   state.promptPage = 1;
   clearTimeout(promptSearchTimer);
   promptSearchTimer = setTimeout(async () => {
-    await renderPromptQueue(document.getElementById('screen-content'));
-    const inp = document.getElementById('prompt-search-input');
+    await renderPromptQueue(document.getElementById('screen-content'), true);
+    const targetId = source === 'desktop' ? 'prompt-search-desktop' : 'prompt-search-mobile';
+    const inp = document.getElementById(targetId) || document.getElementById('prompt-search-desktop') || document.getElementById('prompt-search-mobile');
     if (inp) {
       inp.focus();
       inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -2671,31 +3101,33 @@ function setPromptStatusFilter(val) {
   state.promptFilters.status = val;
   state.promptPage = 1;
   saveUiState();
-  renderPromptQueue(document.getElementById('screen-content'));
+  renderPromptQueue(document.getElementById('screen-content'), true);
 }
 
 function setPromptTypeFilter(val) {
   state.promptFilters.type = val;
+  state.promptFilters.expandedTool = null;
   state.promptPage = 1;
   saveUiState();
-  renderPromptQueue(document.getElementById('screen-content'));
+  renderPromptQueue(document.getElementById('screen-content'), true);
 }
 
 function setPromptEpisodeFilter(val) {
   state.promptFilters.episodeId = val;
+  state.promptFilters.expandedTool = null;
   state.promptPage = 1;
   if (val !== 'all') {
     state.toggledEpisodeIds.add(val);
     state.expandedEpisodeIds.add(val);
   }
   saveUiState();
-  renderPromptQueue(document.getElementById('screen-content'));
+  renderPromptQueue(document.getElementById('screen-content'), true);
 }
 
 function setPromptPage(page) {
   state.promptPage = page;
   saveUiState();
-  renderPromptQueue(document.getElementById('screen-content'));
+  renderPromptQueue(document.getElementById('screen-content'), true);
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -3150,7 +3582,7 @@ async function renderEpisodeTracker(container) {
     ` : '';
 
     return `
-      <section id="tracker-ep-${escapeAttr(ep.id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
+      <section id="queue-ep-${escapeAttr(grp.episode_id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
         <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(ep.id)}" onclick="toggleTrackerEpisode(this.dataset.eid)">
           <div>
             <div class="ep-title-row">
@@ -4136,9 +4568,6 @@ async function renderScriptViewer(container) {
         <h1>Scripts &amp; Gemini AI</h1>
         <p class="sub">Write or edit scenes, ask Gemini AI to add or fix details, and create Image / Video / Voice prompts.</p>
       </div>
-      <div class="head-acts">
-        <button type="button" class="btn btn-primary" onclick="openCreateEpisodeModal()">+ New Video / Short</button>
-      </div>
     </div>
 
     ${state.scripts.length ? `
@@ -4527,7 +4956,8 @@ async function renderCalendar(container) {
   }
 
   const { year, month } = state.calViewDate;
-  const monthLabel = new Date(year, month, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const monthDate = new Date(year, month, 1);
+  const monthLabel = `${monthDate.toLocaleDateString('en-US', { month: 'short' })} ${String(year).slice(-2)}`;
   const firstDow = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const prevDays = new Date(year, month, 0).getDate();
@@ -4556,6 +4986,10 @@ async function renderCalendar(container) {
   const targetTime = state.calTargetTime || getNextValidFutureTime(todayIso, '18:00') || '18:00';
   state.calTargetTime = targetTime;
 
+  if (!state.calSelectedDate || state.calSelectedDate < todayIso) {
+    state.calSelectedDate = todayIso;
+  }
+
   const cells = [];
   for (let i = 0; i < 42; i++) {
     const dOffset = i - firstDow + 1;
@@ -4579,6 +5013,7 @@ async function renderCalendar(container) {
     const isTodayClosed = isToday && nowHHMM >= '23:58';
     const isLocked = isOther || isPast || isTodayClosed;
     const isCadence = !isLocked && (dow === 1 || dow === 3 || dow === 5);
+    const isSelectedDay = !isOther && !isPast && state.calSelectedDate === dateIso;
 
     const dayEps = eps.filter((ep) => parseEpisodeDateMatch(ep, cellYear, cellMonth, cellDay));
     const chipsHtml = dayEps.map((ep) => {
@@ -4591,30 +5026,30 @@ async function renderCalendar(container) {
           data-eid="${escapeAttr(ep.id)}"
           onclick="event.stopPropagation(); openAssignDateModal(this.dataset.eid)">
           ${chipTime ? `<span class="chip-time">${escapeHtml(chipTime)}</span>` : ''}
-          <span class="chip-title">${escapeHtml(ep.id)} · ${escapeHtml(ep.title)}</span>
+          <span class="chip-title">${escapeHtml(ep.id)}${ep.title ? ` · ${escapeHtml(ep.title)}` : ''}</span>
         </button>
       `;
     }).join('');
 
     let dayTagHtml = '';
     if (isToday) dayTagHtml = '<span class="day-tag today">Today</span>';
-    else if (isCadence && !dayEps.length) dayTagHtml = '<span class="day-tag cad">M/W/F</span>';
+    else if (isCadence && !dayEps.length) dayTagHtml = '<span class="day-cad-dot" title="Cadence day (Mon/Wed/Fri)"></span>';
 
     const titleAttr = isPast
       ? 'Past date — cannot schedule in the past'
-      : (isTodayClosed ? 'Today has nearly ended — choose tomorrow or later' : (state.calSelectedEpId ? `Click or drop to schedule on ${dateIso}` : dateIso));
+      : (isTodayClosed ? 'Today has nearly ended — choose tomorrow or later' : (state.calSelectedEpId ? `Select or drop to schedule on ${dateIso}` : dateIso));
 
     cells.push(`
-      <div class="day ${isOther ? 'other' : ''} ${isPast ? 'past' : ''} ${isToday ? 'today' : ''} ${isCadence ? 'cadence' : ''}"
-        ${!isLocked && state.calSelectedEpId ? `role="button" tabindex="0" onclick="assignCalendarDay('${dateIso}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();assignCalendarDay('${dateIso}');}"` : ''}
-        ${!isLocked ? `ondragover="event.preventDefault(); this.classList.add('is-drop-over')" ondragleave="this.classList.remove('is-drop-over')" ondrop="handleCalendarDrop(event, '${dateIso}')"` : ''}
+      <div class="day ${isOther ? 'other' : ''} ${isPast ? 'past' : ''} ${isToday ? 'today' : ''} ${isCadence ? 'cadence' : ''} ${isSelectedDay ? 'is-selected' : ''}"
+        data-date="${dateIso}"
+        ${!isLocked ? `role="button" tabindex="0" onclick="handleCalendarDayClick('${dateIso}', ${dayEps.length})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();handleCalendarDayClick('${dateIso}', ${dayEps.length});}" ondragover="event.preventDefault(); this.classList.add('is-drop-over')" ondragleave="this.classList.remove('is-drop-over')" ondrop="handleCalendarDrop(event, '${dateIso}')"` : ''}
         title="${escapeAttr(titleAttr)}"
         aria-disabled="${isLocked}">
         <div class="day-head">
           <span class="dn">${cellDay}</span>
           ${dayTagHtml}
         </div>
-        ${chipsHtml}
+        ${chipsHtml ? `<div class="day-chips">${chipsHtml}</div>` : ''}
       </div>
     `);
   }
@@ -4622,18 +5057,63 @@ async function renderCalendar(container) {
   const timePresets = ['09:00', '12:00', '15:00', '18:00', '21:00'];
   const animCls = state.calMonthAnim ? 'is-anim' : '';
   state.calMonthAnim = false;
+  const calTool = state.calExpandedTool || null;
+  const calEpLabel = selectedEp ? `${selectedEp.id} (${selectedEp.output_file ? 'MP4' : 'Draft'})` : `Queue (${schedulable.length})`;
+  const daySheetHtml = buildCalendarDaySheetHtml(state.calSelectedDate, eps, selectedEp, targetTime, todayIso);
 
   container.innerHTML = `
     <div class="cal-top-strip">
       <div>
         <h1>Release Calendar</h1>
-        <p class="sub">Schedule upcoming YouTube Shorts on future dates &amp; times. Past days and elapsed times are locked.</p>
+        <p class="sub">Pick a future date &amp; time — scheduled Shorts auto-upload to YouTube.</p>
       </div>
       <div class="cal-kpi-pills">
-        <span class="cal-stat-pill">Now: ${escapeHtml(nowDateFmt)} · <span class="mono">${escapeHtml(nowHHMM)}</span></span>
+        <span class="cal-stat-pill cal-now-pill">Now: ${escapeHtml(nowDateFmt)} · <span class="mono">${escapeHtml(nowHHMM)}</span></span>
         <span class="cal-stat-pill is-teal"><i class="dot"></i> ${scheduledCount} scheduled</span>
         <span class="cal-stat-pill"><i class="dot sun"></i> ${unscheduledCount} unscheduled</span>
         ${publishedCount ? `<span class="cal-stat-pill">${publishedCount} published</span>` : ''}
+      </div>
+    </div>
+
+    <div class="tr-compact-bar cal-compact-bar ${calTool === 'ep' ? 'has-active' : ''}" id="cal-compact-bar">
+      <div class="tr-tool-item ${calTool === 'ep' ? 'is-open' : ''} ${selectedEp ? 'has-val' : ''}" data-tool="ep">
+        <button type="button" class="tr-tool-chip" aria-expanded="${calTool === 'ep'}" title="Select episode to schedule" onclick="toggleCalendarCompactTool('ep')">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v14M16 5v14"/></svg>
+          <span class="tr-tool-lbl">${escapeHtml(calEpLabel)}</span>
+        </button>
+        <div class="tr-tool-ctrl">
+          <select aria-label="Select episode to schedule" onchange="state.calExpandedTool=null; selectCalendarEpisode(this.value)">
+            ${schedulable.length
+              ? schedulable.map((ep) => `<option value="${escapeAttr(ep.id)}" ${state.calSelectedEpId === ep.id ? 'selected' : ''}>${escapeHtml(ep.id)} — ${escapeHtml(ep.title)}${ep.scheduled_date ? ` (${escapeHtml(ep.scheduled_date)})` : ''}</option>`).join('')
+              : '<option value="">No unscheduled episodes</option>'}
+          </select>
+          <button type="button" class="tr-tool-close" aria-label="Collapse episode selector" onclick="toggleCalendarCompactTool(null)">×</button>
+        </div>
+      </div>
+
+      <div class="tr-tool-item is-flip-tool ${calTool === 'time' ? 'is-flipped' : ''} has-val" data-tool="time">
+        <button type="button" class="tr-tool-chip" aria-expanded="${calTool === 'time'}" title="Release time preset" onclick="toggleCalendarCompactTool('time')">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+          <span class="tr-tool-lbl">${escapeHtml(targetTime)}</span>
+        </button>
+        <div class="tr-tool-ctrl">
+          <select aria-label="Preset release time" onchange="state.calExpandedTool=null; setCalendarTargetTime(this.value); toggleCalendarCompactTool(null)">
+            ${timePresets.map((t) => `<option value="${t}" ${targetTime === t ? 'selected' : ''}>${t}</option>`).join('')}
+            ${!timePresets.includes(targetTime) ? `<option value="${escapeAttr(targetTime)}" selected>${escapeHtml(targetTime)}</option>` : ''}
+          </select>
+          <button type="button" class="tr-tool-close" aria-label="Flip back time preset" onclick="toggleCalendarCompactTool(null)">×</button>
+        </div>
+      </div>
+
+      <div class="tr-tool-item is-flip-tool ${calTool === 'custom' ? 'is-flipped' : ''}" data-tool="custom">
+        <button type="button" class="tr-tool-chip" aria-expanded="${calTool === 'custom'}" title="Pick exact time" onclick="toggleCalendarCompactTool('custom')">
+          <svg viewBox="0 0 24 24"><path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="10"/></svg>
+          <span class="tr-tool-lbl">Exact Time</span>
+        </button>
+        <div class="tr-tool-ctrl">
+          <input type="time" aria-label="Exact release time" value="${escapeAttr(targetTime)}" onchange="if(this.value){setCalendarTargetTime(this.value);}" />
+          <button type="button" class="tr-tool-close" aria-label="Flip back exact time" onclick="toggleCalendarCompactTool(null)">×</button>
+        </div>
       </div>
     </div>
 
@@ -4641,15 +5121,15 @@ async function renderCalendar(container) {
       <div class="cal-board">
         <div class="cal-nav">
           <div class="cal-nav-left">
-            <button type="button" class="btn btn-small" onclick="shiftCalendarMonth(-1)">← Prev</button>
+            <button type="button" class="btn btn-small cal-nav-arrow" aria-label="Previous month" onclick="shiftCalendarMonth(-1)">‹</button>
             <h2>${escapeHtml(monthLabel)}</h2>
-            <button type="button" class="btn btn-small" onclick="shiftCalendarMonth(1)">Next →</button>
+            <button type="button" class="btn btn-small cal-nav-arrow" aria-label="Next month" onclick="shiftCalendarMonth(1)">›</button>
             <button type="button" class="btn btn-small" onclick="goCalendarToday()">Today</button>
           </div>
           <div class="cal-legend">
-            <span><i style="background:var(--teal);"></i> Scheduled (MP4 Ready)</span>
-            <span><i style="background:var(--sun);"></i> Pending Render</span>
-            <span><i style="background:var(--pine);"></i> Published</span>
+            <span><i style="background:var(--teal);"></i> Ready</span>
+            <span><i style="background:var(--sun);"></i> Draft</span>
+            <span><i style="background:var(--pine);"></i> Live</span>
           </div>
         </div>
 
@@ -4659,28 +5139,32 @@ async function renderCalendar(container) {
             ${cells.join('')}
           </div>
         </div>
+
+        <div class="cal-day-sheet" id="cal-day-sheet">
+          ${daySheetHtml}
+        </div>
       </div>
 
       <aside class="ready">
         <div class="ready-head">
           <h2>Schedule Queue (${schedulable.length})</h2>
-          <p class="p">Select or drag an episode onto today or any future date.</p>
+          <p class="p">Pick an episode, then tap or drag onto a future date.</p>
         </div>
 
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; margin-bottom:10px; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); font-size:0.76rem;">
-          <div>
-            <strong>Auto-Upload Cron</strong>
+        <div class="cal-cron-bar">
+          <div class="cal-cron-info">
+            <strong><i class="cron-dot"></i> Auto-Upload Cron</strong>
             <div style="color:var(--ink-muted);">
               ${cronStatus ? `${escapeHtml(cronStatus.last_summary || 'Active (60s)')}${cronStatus.due_pending_count ? ` · ${cronStatus.due_pending_count} due` : ''}` : 'Active · checks every 60s'}
             </div>
           </div>
-          <button type="button" class="btn btn-small" onclick="runScheduledUploadsNow(this)">Run Due Now</button>
+          <button type="button" class="btn btn-small" onclick="runScheduledUploadsNow(this)">Run Due</button>
         </div>
 
         <div class="cal-time-box">
           <div class="cal-time-row">
             <label for="cal-target-time">Target Release Time</label>
-            <input type="time" id="cal-target-time" value="${escapeAttr(targetTime)}" onchange="state.calTargetTime=this.value || '18:00'" />
+            <input type="time" id="cal-target-time" value="${escapeAttr(targetTime)}" onchange="setCalendarTargetTime(this.value || '18:00')" />
           </div>
           <div class="cal-preset-row">
             ${timePresets.map((t) => `
@@ -4718,7 +5202,7 @@ async function renderCalendar(container) {
 
         ${selectedEp ? `
           <div class="foot">
-            <button type="button" class="btn btn-primary btn-small" style="flex:1;" data-eid="${escapeAttr(selectedEp.id)}" onclick="openAssignDateModal(this.dataset.eid)">Pick Date &amp; Time…</button>
+            <button type="button" class="btn btn-primary btn-small" style="flex:1;" data-eid="${escapeAttr(selectedEp.id)}" onclick="openAssignDateModal(this.dataset.eid, state.calSelectedDate)">Pick Date &amp; Time…</button>
             ${selectedEp.scheduled_date ? `
               <button type="button" class="btn btn-small" data-eid="${escapeAttr(selectedEp.id)}" onclick="unassignCalendarSlot(this.dataset.eid)">Clear Slot</button>
             ` : ''}
@@ -4728,8 +5212,115 @@ async function renderCalendar(container) {
     </div>
   `;
 
+  _bindCalendarCompactOutsideClick();
+
   if (state.calFreshIds.size) {
     setTimeout(() => { state.calFreshIds.clear(); }, 600);
+  }
+}
+
+function buildCalendarDaySheetHtml(dateIso, eps, selectedEp, targetTime, todayIso) {
+  if (!dateIso) return '';
+  const parts = String(dateIso).split('-').map(Number);
+  const dtObj = (parts.length === 3) ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date();
+  const niceDate = dtObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const dayEps = (Array.isArray(eps) ? eps : []).filter((ep) => parseEpisodeDateMatch(ep, dtObj.getFullYear(), dtObj.getMonth(), dtObj.getDate()));
+  const isToday = dateIso === todayIso;
+
+  return `
+    <div class="cal-sheet-head">
+      <div>
+        <strong>${escapeHtml(niceDate)}${isToday ? ' · Today' : ''}</strong>
+        <span>${dayEps.length ? `${dayEps.length} video(s) planned` : 'No videos scheduled on this day'}</span>
+      </div>
+      ${selectedEp && dateIso >= todayIso ? `
+        <div class="cal-sheet-acts">
+          <button type="button" class="btn btn-primary btn-small" onclick="assignCalendarDay('${escapeAttr(dateIso)}', '${escapeAttr(selectedEp.id)}')">
+            + Schedule ${escapeHtml(selectedEp.id)} @ ${escapeHtml(targetTime)}
+          </button>
+          <button type="button" class="btn btn-small" onclick="openAssignDateModal('${escapeAttr(selectedEp.id)}', '${escapeAttr(dateIso)}')">Custom…</button>
+        </div>
+      ` : ''}
+    </div>
+    ${dayEps.length ? `
+      <div class="cal-sheet-list">
+        ${dayEps.map((ep) => {
+          const t = extractScheduleTimeHHMM(ep.scheduled_date) || 'Anytime';
+          const isPub = ep.status === 'published';
+          const isReady = Boolean(ep.output_file);
+          return `
+            <div class="cal-sheet-item ${isPub ? 'is-live' : (isReady ? 'is-ready' : 'is-pending')}">
+              <span class="cal-sheet-time">${escapeHtml(t)}</span>
+              <div class="cal-sheet-title">${escapeHtml(ep.id)} · ${escapeHtml(ep.title)}</div>
+              <button type="button" class="btn btn-small" data-eid="${escapeAttr(ep.id)}" onclick="openAssignDateModal(this.dataset.eid)">Edit</button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : ''}
+  `;
+}
+
+function handleCalendarDayClick(dateIso, dayEpCount = 0) {
+  state.calSelectedDate = dateIso;
+  if (window.innerWidth > 960) {
+    if (state.calSelectedEpId) {
+      assignCalendarDay(dateIso);
+    }
+    return;
+  }
+  const grid = document.querySelector('.cal-grid');
+  if (grid) {
+    grid.querySelectorAll('.day').forEach((cell) => {
+      cell.classList.toggle('is-selected', cell.dataset.date === dateIso);
+    });
+  }
+  const sheet = document.getElementById('cal-day-sheet');
+  if (sheet) {
+    const eps = Array.isArray(state.calendar?.episodes) ? state.calendar.episodes : state.episodes;
+    const schedulable = eps.filter((ep) => ep.status !== 'published');
+    const selectedEp = schedulable.find((e) => e.id === state.calSelectedEpId) || null;
+    const targetTime = state.calTargetTime || '18:00';
+    sheet.innerHTML = buildCalendarDaySheetHtml(dateIso, eps, selectedEp, targetTime, getLocalTodayIso());
+  }
+}
+
+let _calOutsideBound = false;
+function _bindCalendarCompactOutsideClick() {
+  if (_calOutsideBound) return;
+  _calOutsideBound = true;
+  document.addEventListener('pointerdown', (e) => {
+    const bar = document.getElementById('cal-compact-bar');
+    if (!bar || !state.calExpandedTool) return;
+    if (bar.contains(e.target)) return;
+    toggleCalendarCompactTool(null);
+  });
+}
+
+function toggleCalendarCompactTool(toolName) {
+  const next = (!toolName || state.calExpandedTool === toolName) ? null : toolName;
+  state.calExpandedTool = next;
+  const bar = document.getElementById('cal-compact-bar');
+  if (!bar) return;
+  bar.classList.toggle('has-active', next === 'ep');
+  bar.querySelectorAll('.tr-tool-item[data-tool]').forEach((el) => {
+    const tool = el.dataset.tool;
+    const isMatch = tool === next;
+    if (el.classList.contains('is-flip-tool')) {
+      el.classList.toggle('is-flipped', isMatch);
+      el.classList.remove('is-open');
+    } else {
+      el.classList.toggle('is-open', isMatch);
+      el.classList.remove('is-flipped');
+    }
+    const chip = el.querySelector('.tr-tool-chip');
+    if (chip) chip.setAttribute('aria-expanded', String(isMatch));
+  });
+  if (next) {
+    setTimeout(() => {
+      const target = bar.querySelector(`.tr-tool-item[data-tool="${next}"] select, .tr-tool-item[data-tool="${next}"] input`);
+      if (target) target.focus({ preventScroll: true });
+    }, 60);
   }
 }
 
@@ -4739,12 +5330,24 @@ function selectCalendarEpisode(epId) {
 }
 
 function setCalendarTargetTime(timeStr) {
-  state.calTargetTime = timeStr;
+  const cleanTime = timeStr || '18:00';
+  state.calTargetTime = cleanTime;
   const inp = document.getElementById('cal-target-time');
-  if (inp) inp.value = timeStr;
+  if (inp) inp.value = cleanTime;
   document.querySelectorAll('.cal-time-box .cal-preset-btn').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(btn.textContent.trim() === timeStr));
+    btn.setAttribute('aria-pressed', String(btn.textContent.trim() === cleanTime));
   });
+  const compactTimeLbl = document.querySelector('#cal-compact-bar .tr-tool-item[data-tool="time"] .tr-tool-lbl');
+  if (compactTimeLbl) compactTimeLbl.textContent = cleanTime;
+  const compactTimeInp = document.querySelector('#cal-compact-bar .tr-tool-item[data-tool="custom"] input[type="time"]');
+  if (compactTimeInp) compactTimeInp.value = cleanTime;
+  const sheet = document.getElementById('cal-day-sheet');
+  if (sheet && state.calSelectedDate) {
+    const eps = Array.isArray(state.calendar?.episodes) ? state.calendar.episodes : state.episodes;
+    const schedulable = eps.filter((ep) => ep.status !== 'published');
+    const selectedEp = schedulable.find((e) => e.id === state.calSelectedEpId) || null;
+    sheet.innerHTML = buildCalendarDaySheetHtml(state.calSelectedDate, eps, selectedEp, cleanTime, getLocalTodayIso());
+  }
 }
 
 function shiftCalendarMonth(delta) {
@@ -4784,7 +5387,8 @@ async function assignCalendarDay(dateIso, forcedEpId = null) {
     return;
   }
 
-  const chosenTime = document.getElementById('cal-target-time')?.value || state.calTargetTime || '18:00';
+  state.calSelectedDate = dateIso;
+  const chosenTime = state.calTargetTime || document.getElementById('cal-target-time')?.value || '18:00';
   if (dateIso === todayIso && !isScheduleSlotInFuture(dateIso, chosenTime)) {
     openAssignDateModal(epId, dateIso);
     showToast(`${chosenTime} already passed today — pick a time after ${nowHHMM}.`);
