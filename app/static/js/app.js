@@ -2055,11 +2055,15 @@ async function startDirectEditFromTrend(trendId, btnEl) {
     state.expandedTrackerEpIds.add(ep.id);
     state.toggledTrackerEpIds.add(ep.id);
     await navigateTo('episode-tracker');
-    await openEditEpisodeModal(ep.id, { tab: 'studio', subtab: 'video' });
+    await openEditEpisodeModal(ep.id, {
+      tab: 'studio',
+      subtab: 'video',
+      fetchError: res.downloaded ? '' : (res.download_error || '')
+    });
     if (res.downloaded) {
       showToast(`${ep.id} loaded! Trim, swap song, or add your channel logo.`);
     } else {
-      showToast(res.download_error || `${ep.id} created — upload your MP4 clip in the editor to start.`, 'warn');
+      showToast(res.download_error || `${ep.id} created — upload your MP4 clip in the editor to start.`, 'error');
     }
   } catch (err) {
     showToast(`Direct Edit failed: ${err.message}`);
@@ -6098,6 +6102,14 @@ async function clearStudioChannelLogo() {
   }
 }
 
+function _setStudioFetchErrorNote(msg = '') {
+  const el = document.getElementById('studio-fetch-error-note');
+  if (!el) return;
+  const clean = String(msg || '').trim();
+  el.textContent = clean;
+  el.classList.toggle('hidden', !clean);
+}
+
 async function _applyLoadedStudioSourceResponse(epId, res) {
   const vidEl = document.getElementById('studio-edit-video');
   const newVer = res.output_version || Date.now();
@@ -6121,6 +6133,7 @@ async function _applyLoadedStudioSourceResponse(epId, res) {
 
   const vidEmpty = document.getElementById('studio-edit-video-empty');
   if (vidEl && res.output_file) {
+    _setStudioFetchErrorNote('');
     vidEl.removeAttribute('src');
     _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
     vidEl.classList.remove('hidden');
@@ -6162,6 +6175,7 @@ async function uploadStudioSourceClip(file) {
 async function retryFetchStudioSourceClip() {
   const epId = document.getElementById('edit-ep-id')?.value;
   if (!epId) return;
+  _setStudioFetchErrorNote('');
   setStudioVideoLoader(true, 'Fetching video from source URL...');
   try {
     const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/fetch-source-video`, {
@@ -6173,10 +6187,13 @@ async function retryFetchStudioSourceClip() {
       await _applyLoadedStudioSourceResponse(epId, res.render);
       showToast(res.render.message || 'Video fetched and ready for editing!');
     } else {
-      showToast(res?.download_error || 'Could not auto-fetch video. Upload the clip manually.', 'warn');
+      const errMsg = res?.download_error || 'Could not auto-fetch video. Upload the clip manually.';
+      _setStudioFetchErrorNote(errMsg);
+      showToast(errMsg, 'error');
     }
   } catch (err) {
-    showToast(`Auto-fetch failed: ${err.message}`);
+    _setStudioFetchErrorNote(err.message);
+    showToast(`Auto-fetch failed: ${err.message}`, 'error');
   } finally {
     setStudioVideoLoader(false);
   }
@@ -6472,6 +6489,7 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
   if (retryFetchBtn) {
     retryFetchBtn.classList.toggle('hidden', !ep.source_video_url);
   }
+  _setStudioFetchErrorNote(outRel ? '' : (restoreOpts?.fetchError || ''));
 
   const audWrap = document.getElementById('studio-music-preview-wrap');
   const audEl = document.getElementById('studio-edit-audio');

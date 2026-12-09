@@ -189,11 +189,33 @@ def _find_yt_dlp_cmd() -> Optional[List[str]]:
     return None
 
 
+def _parse_version_tuple(raw: str) -> Tuple[int, ...]:
+    nums = re.findall(r"\d+", raw or "")
+    return tuple(int(x) for x in nums[:3])
+
+
+def _is_supported_js_runtime(rt: str, exe: str) -> bool:
+    """Ensure detected JS runtime meets yt-dlp's minimum version (e.g. Node >= 22, Deno >= 2.3)."""
+    min_versions = {
+        "deno": (2, 3, 0),
+        "node": (22, 0, 0),
+        "bun": (1, 2, 11),
+    }
+    if rt not in min_versions:
+        return True
+    try:
+        proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+        ver = _parse_version_tuple((proc.stdout or "") + " " + (proc.stderr or ""))
+        return bool(ver) and ver >= min_versions[rt]
+    except Exception:
+        return False
+
+
 def _find_js_runtime_arg() -> Optional[str]:
-    """Locate an available JS runtime (deno/node/bun/quickjs) for yt-dlp EJS challenge solving."""
+    """Locate a supported JS runtime (deno/node>=22/bun/quickjs) for yt-dlp EJS challenge solving."""
     for rt in ("deno", "node", "bun", "quickjs"):
         exe = shutil.which(rt)
-        if exe:
+        if exe and _is_supported_js_runtime(rt, exe):
             return f"{rt}:{exe}"
     return None
 
@@ -1261,11 +1283,18 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
         ("primary", primary_fmt, [], has_cookies),
     ]
     if is_youtube:
-        strategies.extend([
-            ("yt_android_vr", muxed_fmt, ["--extractor-args", "youtube:player_client=android_vr,ios"], False),
-            ("yt_web_safari", primary_fmt, ["--extractor-args", "youtube:player_client=web_safari,mweb"], has_cookies),
-            ("yt_tv_simply", muxed_fmt, ["--extractor-args", "youtube:player_client=tv_simply,web_embedded"], has_cookies),
-        ])
+        if has_cookies:
+            strategies.extend([
+                ("yt_tv_cookies", primary_fmt, ["--extractor-args", "youtube:player_client=tv,tv_downgraded,tv_samsung"], True),
+                ("yt_web_safari", primary_fmt, ["--extractor-args", "youtube:player_client=web_safari,mweb,web"], True),
+                ("yt_android_vr", muxed_fmt, ["--extractor-args", "youtube:player_client=android_vr,ios"], False),
+            ])
+        else:
+            strategies.extend([
+                ("yt_android_vr", muxed_fmt, ["--extractor-args", "youtube:player_client=android_vr,ios"], False),
+                ("yt_tv", muxed_fmt, ["--extractor-args", "youtube:player_client=tv,tv_downgraded"], False),
+                ("yt_web_safari", primary_fmt, ["--extractor-args", "youtube:player_client=web_safari,mweb"], False),
+            ])
     else:
         strategies.append(("fallback_muxed", muxed_fmt, [], has_cookies))
 
@@ -1275,12 +1304,23 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
 
     with tempfile.TemporaryDirectory(prefix="yt_trend_dl_") as tmp_dir:
         dl_dir = Path(tmp_dir)
+        temp_cookies: Optional[Path] = None
+        src_cookies = _get_youtube_cookies_path()
+        if src_cookies and src_cookies.exists():
+            try:
+                temp_cookies = dl_dir / "cookies.txt"
+                shutil.copyfile(src_cookies, temp_cookies)
+            except OSError:
+                temp_cookies = src_cookies
 
         for label, fmt, extra_args, use_cookies in strategies:
             sub_dir = dl_dir / label
             sub_dir.mkdir(parents=True, exist_ok=True)
+            base_args = _yt_dlp_common_args(include_cookies=False)
+            if use_cookies and temp_cookies and temp_cookies.exists():
+                base_args += ["--cookies", str(temp_cookies)]
             cmd = yt_cmd + [
-                *_yt_dlp_common_args(include_cookies=use_cookies),
+                *base_args,
                 *extra_args,
                 "--no-playlist",
                 "--no-warnings",
