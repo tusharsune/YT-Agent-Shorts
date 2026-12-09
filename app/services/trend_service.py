@@ -264,18 +264,24 @@ def _get_youtube_cookies_path() -> Optional[Path]:
 def get_youtube_cookies_status() -> Dict[str, Any]:
     path = _get_youtube_cookies_path()
     line_count = 0
+    has_auth_cookie = False
+    auth_names = {"LOGIN_INFO", "SID", "SAPISID", "HSID", "SSID", "__Secure-1PSID", "__Secure-3PSID", "__Secure-1PAPISID"}
     if path and path.exists():
         try:
-            lines = [
-                ln for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines()
-                if ln.strip() and not ln.strip().startswith("#")
-            ]
-            line_count = len(lines)
+            for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                line_count += 1
+                parts = s.split("\t")
+                if len(parts) >= 6 and parts[5].strip() in auth_names:
+                    has_auth_cookie = True
         except OSError:
             line_count = 0
     return {
         "configured": bool(path and line_count > 0),
         "cookie_entries": line_count,
+        "authenticated": has_auth_cookie,
         "source": "env/secret" if path == _CLOUD_SECRETS_COOKIES else ("cookies_file" if path else None),
         "js_runtime": _find_js_runtime_arg(),
     }
@@ -1285,20 +1291,21 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
     if is_youtube:
         if has_cookies:
             strategies.extend([
-                ("yt_tv_cookies", primary_fmt, ["--extractor-args", "youtube:player_client=tv,tv_downgraded,tv_samsung"], True),
-                ("yt_web_safari", primary_fmt, ["--extractor-args", "youtube:player_client=web_safari,mweb,web"], True),
+                ("yt_mweb_web", primary_fmt, ["--extractor-args", "youtube:player_client=mweb,web"], True),
+                ("yt_tv_downgraded", primary_fmt, ["--extractor-args", "youtube:player_client=tv_downgraded,web_embedded"], True),
                 ("yt_android_vr", muxed_fmt, ["--extractor-args", "youtube:player_client=android_vr,ios"], False),
             ])
         else:
             strategies.extend([
                 ("yt_android_vr", muxed_fmt, ["--extractor-args", "youtube:player_client=android_vr,ios"], False),
-                ("yt_tv", muxed_fmt, ["--extractor-args", "youtube:player_client=tv,tv_downgraded"], False),
-                ("yt_web_safari", primary_fmt, ["--extractor-args", "youtube:player_client=web_safari,mweb"], False),
+                ("yt_mweb_web", muxed_fmt, ["--extractor-args", "youtube:player_client=mweb,web"], False),
+                ("yt_tv_downgraded", muxed_fmt, ["--extractor-args", "youtube:player_client=tv_downgraded"], False),
             ])
     else:
         strategies.append(("fallback_muxed", muxed_fmt, [], has_cookies))
 
     last_err = ""
+    cookie_attempt_err = ""
     saw_bot_block = False
     video_only_fallback: Optional[Tuple[str, bytes]] = None
 
@@ -1322,6 +1329,7 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
             cmd = yt_cmd + [
                 *base_args,
                 *extra_args,
+                "--no-cache-dir",
                 "--no-playlist",
                 "--no-warnings",
                 "--retries", "2",
@@ -1340,10 +1348,14 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
             except subprocess.TimeoutExpired:
                 last_err = f"Timed out after 90s while fetching video ({label})."
+                if use_cookies:
+                    cookie_attempt_err = last_err
                 logger.warning("yt-dlp timed out during %s for %s", label, clean_url)
                 continue
             except Exception as exc:
                 last_err = str(exc)[:180]
+                if use_cookies:
+                    cookie_attempt_err = last_err
                 continue
 
             cands = sorted(
@@ -1359,8 +1371,10 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
             )
             if not cands:
                 err_msg = _extract_yt_dlp_error(proc)
-                if _is_youtube_bot_or_auth_error(err_msg):
+                if _is_youtube_bot_or_auth_error(err_msg) and (use_cookies or not has_cookies):
                     saw_bot_block = True
+                if use_cookies and not cookie_attempt_err:
+                    cookie_attempt_err = err_msg
                 last_err = err_msg
                 logger.warning("yt-dlp %s failed for %s: %s", label, clean_url, err_msg)
                 continue
@@ -1382,20 +1396,28 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
     if video_only_fallback is not None:
         return video_only_fallback[0], video_only_fallback[1], None
 
+    detail_err = cookie_attempt_err or last_err
     if saw_bot_block:
         if has_cookies:
+            cookies_info = get_youtube_cookies_status()
+            if not cookies_info.get("authenticated"):
+                return (
+                    None,
+                    None,
+                    "Uploaded cookies.txt has no signed-in YouTube login cookies (LOGIN_INFO/SID missing). Sign into YouTube in Incognito first, then export cookies.txt.",
+                )
             return (
                 None,
                 None,
-                "YouTube blocked the server download (expired cookies or bot check). Refresh YouTube Cookies in Settings, or upload the clip manually.",
+                f"YouTube blocked the server download ({detail_err or 'expired cookies or bot check'}). Refresh YouTube Cookies in Settings, or upload the clip manually.",
             )
         return (
             None,
             None,
-            "YouTube blocked cloud server download (bot check). Open Settings -> YouTube Cookies to add cookies.txt (or set YOUTUBE_COOKIES_B64), or upload the clip manually.",
+            f"YouTube blocked cloud server download ({detail_err or 'bot check'}). Open Settings -> YouTube Cookies to add cookies.txt, or upload the clip manually.",
         )
 
-    hint = last_err or "Source blocked automated download."
+    hint = detail_err or "Source blocked automated download."
     return None, None, f"Could not auto-fetch video ({hint}). Upload the clip manually in the editor."
 
 

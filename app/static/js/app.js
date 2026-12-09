@@ -5136,7 +5136,9 @@ async function renderSettings(container) {
             <span class="state-line-left">
               <i></i>
               <span>${sys.yt_dlp_cookies?.configured
-                ? `Active (${escapeHtml(sys.yt_dlp_cookies.source || 'cookies.txt')})`
+                ? (sys.yt_dlp_cookies?.authenticated
+                    ? `Active (${escapeHtml(sys.yt_dlp_cookies.source || 'cookies.txt')} · Signed-in session)`
+                    : `Loaded (${escapeHtml(sys.yt_dlp_cookies.source || 'cookies.txt')} · No YouTube login cookie detected — re-export while signed in)`)
                 : 'No cookies.txt loaded (only needed if cloud server hits bot-check)'}</span>
             </span>
           </div>
