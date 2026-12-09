@@ -21,6 +21,7 @@ if __name__ == "__main__":
         or os.environ.get("K_SERVICE")
         or os.environ.get("RENDER")
         or os.environ.get("FLY_APP_NAME")
+        or os.environ.get("SPACE_ID")
     )
     host = os.environ.get("HOST", "0.0.0.0" if is_prod else "127.0.0.1").strip() or "127.0.0.1"
     try:
