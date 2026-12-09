@@ -540,10 +540,13 @@
               <div id="studio-edit-video-empty" class="tracker-video-empty hidden" style="padding:20px;">
                 <strong>No Video Built Yet</strong>
                 <span>Assemble the video first, or upload any MP4/MOV clip directly to start editing.</span>
-                <label class="btn btn-primary btn-small" style="margin-top:8px; cursor:pointer;">
-                  Upload Video Clip
-                  <input type="file" accept=".mp4,.mov,.webm,.mkv" class="hidden" onchange="if(this.files[0]) uploadStudioSourceClip(this.files[0]); this.value='';" />
-                </label>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:8px;">
+                  <label class="btn btn-primary btn-small" style="cursor:pointer;">
+                    Upload Video Clip
+                    <input type="file" accept=".mp4,.mov,.webm,.mkv" class="hidden" onchange="if(this.files[0]) uploadStudioSourceClip(this.files[0]); this.value='';" />
+                  </label>
+                  <button type="button" id="btn-retry-fetch-source" class="btn btn-small hidden" onclick="retryFetchStudioSourceClip()">Retry Auto-Fetch</button>
+                </div>
               </div>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.76rem; color:var(--ink-muted);">

@@ -6,6 +6,7 @@
 *.env
 client_secrets.json
 data/youtube_token.json
+data/youtube_cookies.txt
 data/auth_override.json
 data/channel_logo*
 

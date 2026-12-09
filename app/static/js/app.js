@@ -5066,7 +5066,7 @@ async function renderSettings(container) {
             </div>
             <div class="state-line ${sys.yt_dlp_available ? 'on' : ''}">
               <span class="state-line-left"><i></i><span>yt-dlp Trend Scanner</span></span>
-              <span class="spec-chip">${sys.yt_dlp_available ? 'Ready' : 'Optional'}</span>
+              <span class="spec-chip">${sys.yt_dlp_available ? (sys.yt_dlp_cookies?.js_runtime ? `Ready (${escapeHtml(sys.yt_dlp_cookies.js_runtime.split(':')[0])})` : 'Ready') : 'Optional'}</span>
             </div>
             <div class="state-line ${sys.youtube_api_configured ? 'on' : ''}">
               <span class="state-line-left"><i></i><span>YouTube Data API v3</span></span>
@@ -5120,6 +5120,39 @@ async function renderSettings(container) {
               ? `<button type="button" class="btn btn-small" onclick="disconnectYoutubeChannel()">Disconnect</button>`
               : `<button type="button" class="btn btn-primary btn-small" ${sys.youtube_oauth_detail?.client_secrets_exists ? '' : 'disabled'} onclick="connectYoutubeChannel()">Connect YouTube Channel</button>`
             }
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <h2 style="font-size:1.05rem;">YouTube Download Cookies (Cloud Fix)</h2>
+            <span class="spec-chip">${sys.yt_dlp_cookies?.configured ? `${Number(sys.yt_dlp_cookies.cookie_entries || 0)} entries` : 'Optional'}</span>
+          </div>
+          <div class="state-line ${sys.yt_dlp_cookies?.configured ? 'on' : ''}">
+            <span class="state-line-left">
+              <i></i>
+              <span>${sys.yt_dlp_cookies?.configured
+                ? `Active (${escapeHtml(sys.yt_dlp_cookies.source || 'cookies.txt')})`
+                : 'No cookies.txt loaded (only needed if cloud server hits bot-check)'}</span>
+            </span>
+          </div>
+          <p class="lead">If Direct Edit on Render/cloud says YouTube blocked download, upload a Netscape <code>cookies.txt</code> file or paste cookies text below.</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <label class="btn btn-small" style="margin:0; cursor:pointer;">
+              ${sys.yt_dlp_cookies?.configured ? 'Replace cookies.txt' : 'Upload cookies.txt'}
+              <input type="file" accept=".txt" class="hidden" onchange="if(this.files[0]) uploadYoutubeCookiesFile(this.files[0]); this.value='';" />
+            </label>
+            <button type="button" class="btn btn-small" onclick="document.getElementById('yt-cookies-paste-wrap')?.classList.toggle('hidden')">Paste Cookies</button>
+            ${sys.yt_dlp_cookies?.configured
+              ? `<button type="button" class="btn btn-small" onclick="clearYoutubeCookies()">Remove</button>`
+              : ''}
+          </div>
+          <div id="yt-cookies-paste-wrap" class="hidden" style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+            <textarea id="yt-cookies-paste-input" rows="4" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	..." style="font-family:var(--font-mono); font-size:0.76rem;"></textarea>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="btn btn-primary btn-small" onclick="saveYoutubeCookiesFromText()">Save Cookies</button>
+              <button type="button" class="btn btn-small" onclick="document.getElementById('yt-cookies-paste-wrap')?.classList.add('hidden')">Cancel</button>
+            </div>
           </div>
         </section>
 
@@ -5207,6 +5240,47 @@ async function disconnectYoutubeChannel() {
   try {
     await apiJson('/api/youtube/disconnect', { method: 'POST' });
     showToast('Disconnected YouTube channel');
+    await renderSettings(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function uploadYoutubeCookiesFile(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  try {
+    showToast(`Saving ${file.name}...`);
+    const res = await apiJson('/api/youtube/cookies', { method: 'POST', body: formData });
+    showToast(`Saved YouTube cookies (${res.cookie_entries || 0} entries)`);
+    _invalidateApiCache();
+    await renderSettings(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function saveYoutubeCookiesFromText() {
+  const txt = document.getElementById('yt-cookies-paste-input')?.value || '';
+  try {
+    const res = await apiJson('/api/youtube/cookies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookies_text: txt })
+    });
+    showToast(`Saved YouTube cookies (${res.cookie_entries || 0} entries)`);
+    _invalidateApiCache();
+    await renderSettings(document.getElementById('screen-content'));
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function clearYoutubeCookies() {
+  try {
+    await apiJson('/api/youtube/cookies', { method: 'DELETE' });
+    showToast('Removed YouTube cookies');
+    _invalidateApiCache();
     await renderSettings(document.getElementById('screen-content'));
   } catch (err) {
     showToast(err.message);
@@ -6024,6 +6098,44 @@ async function clearStudioChannelLogo() {
   }
 }
 
+async function _applyLoadedStudioSourceResponse(epId, res) {
+  const vidEl = document.getElementById('studio-edit-video');
+  const newVer = res.output_version || Date.now();
+  state.renderVersions[epId] = newVer;
+  state.lastAssemblyResult[epId] = res;
+  _studioAudioState.outRel = res.output_file || null;
+  _studioAudioState.outVer = newVer;
+  _studioAudioState.rawRel = res.raw_video_file || null;
+  _studioAudioState.rawVer = res.raw_video_version || newVer;
+  _invalidateApiCache();
+  delete state.trackerStoryboards[epId];
+  const epObj = state.episodes.find((x) => x.id === epId);
+  if (epObj && res.output_file) {
+    epObj.output_file = res.output_file;
+    epObj.output_version = newVer;
+    if (!epObj.status || epObj.status === 'in-assembly' || epObj.status === 'draft') {
+      epObj.status = 'ready';
+      epObj.stage = 'Assembled — Ready to Schedule';
+    }
+  }
+
+  const vidEmpty = document.getElementById('studio-edit-video-empty');
+  if (vidEl && res.output_file) {
+    vidEl.removeAttribute('src');
+    _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
+    vidEl.classList.remove('hidden');
+    if (vidEmpty) vidEmpty.classList.add('hidden');
+  }
+  const dlBtn = document.getElementById('studio-download-mp4-btn');
+  if (dlBtn && res.output_file) {
+    dlBtn.href = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
+    dlBtn.download = `${epId}_final.mp4`;
+    dlBtn.classList.remove('hidden');
+  }
+  await refreshNavBadges();
+  await renderCurrentRoute();
+}
+
 async function uploadStudioSourceClip(file) {
   const epId = document.getElementById('edit-ep-id')?.value;
   if (!epId || !file) return;
@@ -6038,43 +6150,33 @@ async function uploadStudioSourceClip(file) {
       method: 'POST',
       body: formData
     });
-    const newVer = res.output_version || Date.now();
-    state.renderVersions[epId] = newVer;
-    state.lastAssemblyResult[epId] = res;
-    _studioAudioState.outRel = res.output_file || null;
-    _studioAudioState.outVer = newVer;
-    _studioAudioState.rawRel = res.raw_video_file || null;
-    _studioAudioState.rawVer = res.raw_video_version || newVer;
-    _invalidateApiCache();
-    delete state.trackerStoryboards[epId];
-    const epObj = state.episodes.find((x) => x.id === epId);
-    if (epObj && res.output_file) {
-      epObj.output_file = res.output_file;
-      epObj.output_version = newVer;
-      if (!epObj.status || epObj.status === 'in-assembly' || epObj.status === 'draft') {
-        epObj.status = 'ready';
-        epObj.stage = 'Assembled — Ready to Schedule';
-      }
-    }
-
-    const vidEmpty = document.getElementById('studio-edit-video-empty');
-    if (vidEl && res.output_file) {
-      vidEl.removeAttribute('src');
-      _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
-      vidEl.classList.remove('hidden');
-      if (vidEmpty) vidEmpty.classList.add('hidden');
-    }
-    const dlBtn = document.getElementById('studio-download-mp4-btn');
-    if (dlBtn && res.output_file) {
-      dlBtn.href = `${resolveAssetUrl(res.output_file)}?t=${encodeURIComponent(newVer)}`;
-      dlBtn.download = `${epId}_final.mp4`;
-      dlBtn.classList.remove('hidden');
-    }
+    await _applyLoadedStudioSourceResponse(epId, res);
     showToast(res.message || 'Source clip updated!');
-    await refreshNavBadges();
-    await renderCurrentRoute();
   } catch (err) {
     showToast(`Clip upload failed: ${err.message}`);
+  } finally {
+    setStudioVideoLoader(false);
+  }
+}
+
+async function retryFetchStudioSourceClip() {
+  const epId = document.getElementById('edit-ep-id')?.value;
+  if (!epId) return;
+  setStudioVideoLoader(true, 'Fetching video from source URL...');
+  try {
+    const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/fetch-source-video`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    if (res?.downloaded && res.render) {
+      await _applyLoadedStudioSourceResponse(epId, res.render);
+      showToast(res.render.message || 'Video fetched and ready for editing!');
+    } else {
+      showToast(res?.download_error || 'Could not auto-fetch video. Upload the clip manually.', 'warn');
+    }
+  } catch (err) {
+    showToast(`Auto-fetch failed: ${err.message}`);
   } finally {
     setStudioVideoLoader(false);
   }
@@ -6365,6 +6467,10 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
     vidEl.removeAttribute('src');
     vidEl.classList.add('hidden');
     if (vidEmpty) vidEmpty.classList.remove('hidden');
+  }
+  const retryFetchBtn = document.getElementById('btn-retry-fetch-source');
+  if (retryFetchBtn) {
+    retryFetchBtn.classList.toggle('hidden', !ep.source_video_url);
   }
 
   const audWrap = document.getElementById('studio-music-preview-wrap');

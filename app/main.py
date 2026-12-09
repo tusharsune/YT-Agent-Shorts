@@ -963,6 +963,21 @@ async def upload_episode_source_video_endpoint(episode_id: str, file: UploadFile
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.post("/api/episodes/{episode_id}/fetch-source-video")
+async def fetch_episode_source_video_endpoint(episode_id: str, payload: Optional[Dict[str, Any]] = None):
+    body = payload or {}
+    try:
+        return await asyncio.to_thread(
+            trend_service.fetch_video_for_episode,
+            episode_id,
+            body.get("url"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.get("/api/studio/channel-logo")
 def get_channel_logo_endpoint():
     return assembly_service.get_channel_logo_info()
@@ -1167,6 +1182,36 @@ def youtube_auth_callback(state: str = "", code: str = "", error: str = ""):
 @app.post("/api/youtube/disconnect")
 def youtube_disconnect_endpoint():
     return youtube_service.disconnect_oauth()
+
+
+@app.get("/api/youtube/cookies/status")
+def youtube_cookies_status_endpoint():
+    return trend_service.get_youtube_cookies_status()
+
+
+@app.post("/api/youtube/cookies")
+async def upload_youtube_cookies_endpoint(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+):
+    if file is not None:
+        raw = await _read_upload_limited(file, MAX_JSON_UPLOAD_BYTES, label="cookies.txt")
+        cookies_text = raw.decode("utf-8", errors="ignore")
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        cookies_text = str((body or {}).get("cookies_text") or "")
+    try:
+        return trend_service.save_youtube_cookies_text(cookies_text)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/youtube/cookies")
+def delete_youtube_cookies_endpoint():
+    return trend_service.clear_youtube_cookies()
 
 
 @app.post("/api/episodes/{episode_id}/youtube-upload")

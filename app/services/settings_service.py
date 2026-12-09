@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Dict, Any
 
-from app.services import assembly_service, email_service, youtube_service
+from app.services import assembly_service, email_service, trend_service, youtube_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 VOICE_MD_FILE = BASE_DIR / ".agents" / "youtube" / "voice.md"
@@ -73,6 +73,11 @@ def get_system_status(force_refresh: bool = False) -> Dict[str, Any]:
     except Exception as exc:
         yt_oauth = {"connected": False, "error": str(exc)}
 
+    try:
+        yt_cookies = trend_service.get_youtube_cookies_status()
+    except Exception:
+        yt_cookies = {"configured": False, "cookie_entries": 0, "js_runtime": None}
+
     return {
         "pipeline_status": "Active v2.0",
         "creator": os.environ.get("STUDIO_USERNAME", "").strip() or "YT Shorts Studio",
@@ -82,6 +87,7 @@ def get_system_status(force_refresh: bool = False) -> Dict[str, Any]:
         "ffmpeg_available": probes["ffmpeg_available"],
         "moviepy_available": probes["moviepy_available"],
         "yt_dlp_available": probes["yt_dlp_available"],
+        "yt_dlp_cookies": yt_cookies,
         "youtube_api_configured": has_yt_key,
         "gemini_api_configured": has_gemini_key,
         "youtube_oauth": f"Connected: {yt_oauth.get('channel_title') or 'Channel'}" if yt_oauth.get("connected") else "Not connected",

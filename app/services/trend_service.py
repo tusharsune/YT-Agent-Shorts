@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import importlib.util
 import json
@@ -30,6 +31,8 @@ SKILLS_DIR = BASE_DIR / ".agents" / "skills"
 HOOKS_JSON = SKILLS_DIR / "yt-script" / "hooks.json"
 SWIPE_PY = SKILLS_DIR / "yt-viral" / "swipe.py"
 VOICE_MD_FILE = BASE_DIR / ".agents" / "youtube" / "voice.md"
+COOKIES_FILE = DATA_DIR / "youtube_cookies.txt"
+_CLOUD_SECRETS_COOKIES = Path("/etc/secrets/youtube_cookies.txt")
 
 DEFAULT_WATCHLIST: Dict[str, Any] = {
     "region": "IN",
@@ -178,12 +181,122 @@ def clear_seen_trend_history() -> Dict[str, Any]:
 
 
 def _find_yt_dlp_cmd() -> Optional[List[str]]:
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
     exe = shutil.which("yt-dlp")
     if exe:
         return [exe]
-    if importlib.util.find_spec("yt_dlp") is not None:
-        return [sys.executable, "-m", "yt_dlp"]
     return None
+
+
+def _find_js_runtime_arg() -> Optional[str]:
+    """Locate an available JS runtime (deno/node/bun/quickjs) for yt-dlp EJS challenge solving."""
+    for rt in ("deno", "node", "bun", "quickjs"):
+        exe = shutil.which(rt)
+        if exe:
+            return f"{rt}:{exe}"
+    return None
+
+
+def _decode_cookies_env() -> str:
+    email_service._load_env_vars()
+    raw_txt = os.environ.get("YOUTUBE_COOKIES_TXT", "").strip()
+    if raw_txt:
+        return raw_txt.replace("\\n", "\n")
+    raw_b64 = os.environ.get("YOUTUBE_COOKIES_B64", "").strip()
+    if raw_b64:
+        try:
+            return base64.b64decode(raw_b64).decode("utf-8", errors="ignore").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _get_youtube_cookies_path() -> Optional[Path]:
+    """Return path to a usable Netscape cookies.txt file if configured locally or in cloud env."""
+    if COOKIES_FILE.exists():
+        try:
+            if COOKIES_FILE.read_text(encoding="utf-8", errors="ignore").strip():
+                return COOKIES_FILE
+        except OSError:
+            pass
+
+    env_cookies = _decode_cookies_env()
+    if env_cookies:
+        try:
+            COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            COOKIES_FILE.write_text(env_cookies + "\n", encoding="utf-8")
+            return COOKIES_FILE
+        except OSError:
+            pass
+
+    if _CLOUD_SECRETS_COOKIES.exists():
+        try:
+            if _CLOUD_SECRETS_COOKIES.read_text(encoding="utf-8", errors="ignore").strip():
+                return _CLOUD_SECRETS_COOKIES
+        except OSError:
+            pass
+    return None
+
+
+def get_youtube_cookies_status() -> Dict[str, Any]:
+    path = _get_youtube_cookies_path()
+    line_count = 0
+    if path and path.exists():
+        try:
+            lines = [
+                ln for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            ]
+            line_count = len(lines)
+        except OSError:
+            line_count = 0
+    return {
+        "configured": bool(path and line_count > 0),
+        "cookie_entries": line_count,
+        "source": "env/secret" if path == _CLOUD_SECRETS_COOKIES else ("cookies_file" if path else None),
+        "js_runtime": _find_js_runtime_arg(),
+    }
+
+
+def save_youtube_cookies_text(raw_text: str) -> Dict[str, Any]:
+    cleaned = (raw_text or "").replace("\r\n", "\n").strip()
+    if not cleaned:
+        raise ValueError("Cookies content is empty. Export Netscape cookies.txt from a logged-in browser first.")
+    cookie_rows = [
+        ln for ln in cleaned.splitlines()
+        if ln.strip() and not ln.strip().startswith("#") and "\t" in ln
+    ]
+    if not cookie_rows:
+        raise ValueError("Invalid cookies format. Upload or paste a Netscape-format cookies.txt file (tab-separated rows).")
+    if not cleaned.startswith("#"):
+        cleaned = "# Netscape HTTP Cookie File\n" + cleaned
+    with DATA_LOCK:
+        COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        COOKIES_FILE.write_text(cleaned + "\n", encoding="utf-8")
+    return get_youtube_cookies_status()
+
+
+def clear_youtube_cookies() -> Dict[str, Any]:
+    with DATA_LOCK:
+        if COOKIES_FILE.exists():
+            try:
+                COOKIES_FILE.unlink()
+            except OSError:
+                pass
+    return get_youtube_cookies_status()
+
+
+def _yt_dlp_common_args(include_cookies: bool = True) -> List[str]:
+    args: List[str] = ["--force-ipv4"]
+    js_rt = _find_js_runtime_arg()
+    if js_rt:
+        args += ["--js-runtimes", js_rt]
+    if include_cookies:
+        cookies_path = _get_youtube_cookies_path()
+        if cookies_path:
+            args += ["--cookies", str(cookies_path)]
+    return args
 
 
 def _parse_iso_duration_sec(iso_dur: str) -> int:
@@ -282,7 +395,7 @@ def _fetch_youtube_most_popular(region: str = "IN", limit: int = 25) -> Tuple[Li
 
     try:
         proc = subprocess.run(
-            [*yt_dlp, "--flat-playlist", "--playlist-end", str(limit), "-J", "https://www.youtube.com/feed/trending"],
+            [*yt_dlp, *_yt_dlp_common_args(), "--flat-playlist", "--playlist-end", str(limit), "-J", "https://www.youtube.com/feed/trending"],
             capture_output=True,
             text=True,
             timeout=25,
@@ -413,7 +526,7 @@ def _scan_watchlist_and_queries(cfg: Dict[str, Any]) -> Tuple[List[Dict[str, Any
         for target in target_urls:
             try:
                 proc = subprocess.run(
-                    [*yt_dlp, "--flat-playlist", "--playlist-end", "14", "-J", "--", target],
+                    [*yt_dlp, *_yt_dlp_common_args(), "--flat-playlist", "--playlist-end", "14", "-J", "--", target],
                     capture_output=True,
                     text=True,
                     timeout=25,
@@ -477,7 +590,7 @@ def _scan_watchlist_and_queries(cfg: Dict[str, Any]) -> Tuple[List[Dict[str, Any
             continue
         try:
             proc = subprocess.run(
-                [*yt_dlp, "--flat-playlist", "--playlist-end", "8", "-J", f"ytsearch8:{q_clean}"],
+                [*yt_dlp, *_yt_dlp_common_args(), "--flat-playlist", "--playlist-end", "8", "-J", f"ytsearch8:{q_clean}"],
                 capture_output=True,
                 text=True,
                 timeout=22,
@@ -697,7 +810,7 @@ def analyze_manual_trend(
             if yt_dlp:
                 try:
                     proc = subprocess.run(
-                        [*yt_dlp, "--dump-single-json", "--no-download", "--no-playlist", "--", clean_url],
+                        [*yt_dlp, *_yt_dlp_common_args(), "--dump-single-json", "--no-download", "--no-playlist", "--", clean_url],
                         capture_output=True,
                         text=True,
                         timeout=18,
@@ -1082,8 +1195,42 @@ def create_episode_from_trend(
     }
 
 
+def _extract_yt_dlp_error(proc: subprocess.CompletedProcess) -> str:
+    """Extract the real ERROR line from yt-dlp stderr/stdout instead of trailing progress text."""
+    stderr_lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
+    stdout_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    all_lines = stderr_lines + stdout_lines
+
+    error_lines = [ln for ln in all_lines if re.search(r"\bERROR:\s*", ln)]
+    if error_lines:
+        msg = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[A-Za-z0-9_-]{6,}:\s*)?", "", error_lines[-1]).strip()
+        return (msg or error_lines[-1])[:220]
+
+    warn_lines = [ln for ln in stderr_lines if not ln.startswith("[") and "ffmpeg not found" not in ln.lower()]
+    if warn_lines:
+        return warn_lines[-1][:220]
+    if stderr_lines:
+        return stderr_lines[-1][:220]
+    if stdout_lines:
+        return stdout_lines[-1][:220]
+    return "Source blocked automated download."
+
+
+def _is_youtube_bot_or_auth_error(err_msg: str) -> bool:
+    low = (err_msg or "").lower()
+    return any(tok in low for tok in (
+        "not a bot",
+        "sign in to confirm",
+        "use --cookies",
+        "http error 403",
+        "403: forbidden",
+        "login required",
+        "cookies",
+    ))
+
+
 def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes], Optional[str]]:
-    """Download the exact video file for a trending URL using yt-dlp cleanly."""
+    """Download the exact video file for a trending URL using yt-dlp with multi-client & cookie fallbacks."""
     clean_url = (url or "").strip()
     if not clean_url or not re.match(r"^https?://", clean_url, re.I):
         return None, None, "Trend item has no valid downloadable video URL — upload your saved clip manually in the editor."
@@ -1093,15 +1240,53 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
         return None, None, "yt-dlp is not installed on this server — upload your saved clip manually in the editor."
 
     ffmpeg_exe = assembly_service._find_ffmpeg_exe()
+    low_mem = assembly_service._is_low_mem_env()
+    is_youtube = bool(re.search(r"(?:youtube\.com|youtu\.be)", clean_url, re.I))
+    has_cookies = bool(_get_youtube_cookies_path())
+
+    primary_fmt = (
+        "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/"
+        "bestvideo[height<=720]+bestaudio[acodec!=none]/"
+        "best[acodec!=none][vcodec!=none][height<=720]/"
+        "best[acodec!=none][vcodec!=none]/best"
+        if low_mem
+        else "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/"
+        "bestvideo[height<=1080]+bestaudio[acodec!=none]/"
+        "best[acodec!=none][vcodec!=none][height<=1080]/"
+        "best[acodec!=none][vcodec!=none]/best"
+    )
+    muxed_fmt = "18/best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best"
+
+    strategies: List[Tuple[str, str, List[str], bool]] = [
+        ("primary", primary_fmt, [], has_cookies),
+    ]
+    if is_youtube:
+        strategies.extend([
+            ("yt_android_vr", muxed_fmt, ["--extractor-args", "youtube:player_client=android_vr,ios"], False),
+            ("yt_web_safari", primary_fmt, ["--extractor-args", "youtube:player_client=web_safari,mweb"], has_cookies),
+            ("yt_tv_simply", muxed_fmt, ["--extractor-args", "youtube:player_client=tv_simply,web_embedded"], has_cookies),
+        ])
+    else:
+        strategies.append(("fallback_muxed", muxed_fmt, [], has_cookies))
+
+    last_err = ""
+    saw_bot_block = False
+    video_only_fallback: Optional[Tuple[str, bytes]] = None
+
     with tempfile.TemporaryDirectory(prefix="yt_trend_dl_") as tmp_dir:
         dl_dir = Path(tmp_dir)
 
-        def _run_yt_dlp(fmt: str, sub: str) -> Optional[Path]:
-            sub_dir = dl_dir / sub
+        for label, fmt, extra_args, use_cookies in strategies:
+            sub_dir = dl_dir / label
             sub_dir.mkdir(parents=True, exist_ok=True)
             cmd = yt_cmd + [
+                *_yt_dlp_common_args(include_cookies=use_cookies),
+                *extra_args,
                 "--no-playlist",
                 "--no-warnings",
+                "--retries", "2",
+                "--fragment-retries", "2",
+                "--socket-timeout", "20",
                 "--max-filesize", "140M",
                 "-f", fmt,
                 "--merge-output-format", "mp4",
@@ -1110,47 +1295,102 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
             if ffmpeg_exe:
                 cmd += ["--ffmpeg-location", ffmpeg_exe]
             cmd.append(clean_url)
+
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
             except subprocess.TimeoutExpired:
-                return None
-            except Exception:
-                return None
+                last_err = f"Timed out after 90s while fetching video ({label})."
+                logger.warning("yt-dlp timed out during %s for %s", label, clean_url)
+                continue
+            except Exception as exc:
+                last_err = str(exc)[:180]
+                continue
 
             cands = sorted(
-                [f for f in sub_dir.iterdir() if f.is_file() and f.suffix.lower() in assembly_service.VIDEO_EXTS and f.stat().st_size > 4096],
+                [
+                    f for f in sub_dir.iterdir()
+                    if f.is_file()
+                    and f.suffix.lower() in assembly_service.VIDEO_EXTS
+                    and not f.name.endswith(".part")
+                    and f.stat().st_size > 4096
+                ],
                 key=lambda p: p.stat().st_size,
                 reverse=True,
             )
             if not cands:
-                err_lines = [ln.strip() for ln in ((proc.stderr or "") + "\n" + (proc.stdout or "")).splitlines() if ln.strip()]
-                _run_yt_dlp.last_err = err_lines[-1][:180] if err_lines else "Source blocked automated download."
-                return None
-            return cands[0]
+                err_msg = _extract_yt_dlp_error(proc)
+                if _is_youtube_bot_or_auth_error(err_msg):
+                    saw_bot_block = True
+                last_err = err_msg
+                logger.warning("yt-dlp %s failed for %s: %s", label, clean_url, err_msg)
+                continue
 
-        _run_yt_dlp.last_err = ""
-        best_file = _run_yt_dlp(
-            "bestvideo[height<=1080]+bestaudio[acodec!=none]/best[acodec!=none][vcodec!=none][height<=1080]/best[acodec!=none][vcodec!=none]",
-            "primary",
+            best_file = cands[0]
+            if ffmpeg_exe:
+                vw, vh, has_aud = assembly_service._probe_video_info_ffmpeg(ffmpeg_exe, best_file)
+                if vw <= 0 or vh <= 0:
+                    last_err = "Downloaded file had no valid video stream."
+                    continue
+                if not has_aud:
+                    logger.warning("yt-dlp %s lacked audio stream for %s — checking fallback with audio.", label, clean_url)
+                    if video_only_fallback is None:
+                        video_only_fallback = (best_file.name, best_file.read_bytes())
+                    continue
+
+            return best_file.name, best_file.read_bytes(), None
+
+    if video_only_fallback is not None:
+        return video_only_fallback[0], video_only_fallback[1], None
+
+    if saw_bot_block:
+        if has_cookies:
+            return (
+                None,
+                None,
+                "YouTube blocked the server download (expired cookies or bot check). Refresh YouTube Cookies in Settings, or upload the clip manually.",
+            )
+        return (
+            None,
+            None,
+            "YouTube blocked cloud server download (bot check). Open Settings -> YouTube Cookies to add cookies.txt (or set YOUTUBE_COOKIES_B64), or upload the clip manually.",
         )
-        if best_file and ffmpeg_exe:
-            _, _, has_aud = assembly_service._probe_video_info_ffmpeg(ffmpeg_exe, best_file)
-            if not has_aud:
-                logger.warning("Primary yt-dlp download lacked audio stream for %s — retrying muxed audio format.", clean_url)
-                muxed_file = _run_yt_dlp("18/best[acodec!=none][vcodec!=none]/best", "fallback_muxed")
-                if muxed_file:
-                    _, _, mux_aud = assembly_service._probe_video_info_ffmpeg(ffmpeg_exe, muxed_file)
-                    if mux_aud:
-                        best_file = muxed_file
 
-        if not best_file:
-            best_file = _run_yt_dlp("18/best[acodec!=none][vcodec!=none]/best", "fallback_any")
+    hint = last_err or "Source blocked automated download."
+    return None, None, f"Could not auto-fetch video ({hint}). Upload the clip manually in the editor."
 
-        if not best_file:
-            hint = _run_yt_dlp.last_err or "Source blocked automated download."
-            return None, None, f"Could not auto-fetch video ({hint}). Upload the clip manually in the editor."
 
-        return best_file.name, best_file.read_bytes(), None
+def fetch_video_for_episode(episode_id: str, source_url: Optional[str] = None) -> Dict[str, Any]:
+    """Download or retry auto-fetching a source video URL for an existing episode."""
+    ep = episode_service.get_episode_by_id(episode_id)
+    if not ep:
+        raise ValueError(f"Episode {episode_id} not found.")
+
+    target_url = (source_url or ep.get("source_video_url") or "").strip()
+    if not target_url:
+        raise ValueError("No source video URL provided for this episode.")
+
+    if source_url and source_url.strip() != ep.get("source_video_url"):
+        episode_service.update_episode(episode_id, {"source_video_url": target_url})
+
+    dl_name, dl_bytes, dl_err = _download_trend_clip_bytes(target_url)
+    if not dl_bytes or not dl_name:
+        return {
+            "status": "needs_upload",
+            "downloaded": False,
+            "download_error": dl_err or "Could not auto-fetch video.",
+            "episode": episode_service.get_episode_by_id(episode_id),
+        }
+
+    render_res = assembly_service.replace_episode_source_video(
+        episode_id, dl_name, dl_bytes, preserve_edits=True
+    )
+    return {
+        "status": "ready",
+        "downloaded": True,
+        "download_error": None,
+        "episode": episode_service.get_episode_by_id(episode_id),
+        "render": render_res,
+    }
 
 
 def create_direct_edit_episode_from_trend(trend_id: str) -> Dict[str, Any]:
