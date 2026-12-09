@@ -548,16 +548,20 @@
                   <span id="studio-video-loader-bar" style="width:1%"></span>
                 </div>
               </div>
-              <div id="studio-edit-video-empty" class="tracker-video-empty hidden" style="padding:20px;">
+              <div id="studio-edit-video-empty" class="tracker-video-empty hidden" style="padding:16px;">
                 <strong>No Video Built Yet</strong>
-                <span>Assemble the video first, or upload any MP4/MOV clip directly to start editing.</span>
-                <div id="studio-fetch-error-note" class="vault-err hidden" style="margin:6px 0 0; font-size:0.78rem; text-align:left; max-width:340px; word-break:break-word;"></div>
+                <span>Upload your MP4/MOV clip, paste a direct MP4 link, or retry auto-fetch.</span>
+                <div id="studio-fetch-error-note" class="vault-err hidden" style="margin:6px 0 0; font-size:0.78rem; text-align:left; max-width:320px; word-break:break-word;"></div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:8px;">
                   <label class="btn btn-primary btn-small" style="cursor:pointer;">
                     Upload Video Clip
                     <input type="file" accept=".mp4,.mov,.webm,.mkv" class="hidden" onchange="if(this.files[0]) uploadStudioSourceClip(this.files[0]); this.value='';" />
                   </label>
                   <button type="button" id="btn-retry-fetch-source" class="btn btn-small hidden" onclick="retryFetchStudioSourceClip()">Retry Auto-Fetch</button>
+                </div>
+                <div class="studio-direct-url-row">
+                  <input type="url" id="studio-direct-url-input" placeholder="Paste direct .mp4 / video URL..." />
+                  <button type="button" class="btn btn-small" onclick="fetchStudioSourceFromInput()">Fetch URL</button>
                 </div>
               </div>
             </div>

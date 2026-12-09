@@ -1223,6 +1223,26 @@ def create_episode_from_trend(
     }
 
 
+def _clean_yt_dlp_error_text(raw: str) -> str:
+    """Strip yt-dlp FAQ URLs and verbose prefixes into a short mobile-friendly reason."""
+    msg = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[A-Za-z0-9_-]{6,}:\s*)?", "", (raw or "").strip())
+    msg = re.sub(
+        r"\bUse\s+--cookies-from-browser\b.*?(?=$|\n)",
+        "",
+        msg,
+        flags=re.I,
+    )
+    msg = re.sub(r"See\s+https?://\S+.*?(?=$|\n)", "", msg, flags=re.I)
+    msg = re.sub(r"https?://github\.com/yt-dlp/\S+", "", msg, flags=re.I)
+    msg = re.sub(r"\bAlso\s*\)?\s*$", "", msg, flags=re.I)
+    msg = re.sub(r"\s+", " ", msg).strip(" .:-)")
+    if not msg:
+        return "Source blocked automated download"
+    if len(msg) > 150:
+        return msg[:147].rstrip() + "..."
+    return msg
+
+
 def _extract_yt_dlp_error(proc: subprocess.CompletedProcess) -> str:
     """Extract the real ERROR line from yt-dlp stderr/stdout instead of trailing progress text."""
     stderr_lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
@@ -1231,17 +1251,100 @@ def _extract_yt_dlp_error(proc: subprocess.CompletedProcess) -> str:
 
     error_lines = [ln for ln in all_lines if re.search(r"\bERROR:\s*", ln)]
     if error_lines:
-        msg = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[A-Za-z0-9_-]{6,}:\s*)?", "", error_lines[-1]).strip()
-        return (msg or error_lines[-1])[:220]
+        return _clean_yt_dlp_error_text(error_lines[-1])
 
     warn_lines = [ln for ln in stderr_lines if not ln.startswith("[") and "ffmpeg not found" not in ln.lower()]
     if warn_lines:
-        return warn_lines[-1][:220]
+        return _clean_yt_dlp_error_text(warn_lines[-1])
     if stderr_lines:
-        return stderr_lines[-1][:220]
+        return _clean_yt_dlp_error_text(stderr_lines[-1])
     if stdout_lines:
-        return stdout_lines[-1][:220]
-    return "Source blocked automated download."
+        return _clean_yt_dlp_error_text(stdout_lines[-1])
+    return "Source blocked automated download"
+
+
+def _persist_refreshed_cookies(temp_cookies: Optional[Path]) -> None:
+    """Persist rotated session cookies written by yt-dlp back to COOKIES_FILE."""
+    if not temp_cookies or not temp_cookies.exists():
+        return
+    try:
+        if temp_cookies.resolve() == COOKIES_FILE.resolve():
+            return
+    except OSError:
+        pass
+    try:
+        raw = temp_cookies.read_text(encoding="utf-8", errors="ignore")
+        entries = [ln for ln in raw.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        if len(entries) < 3:
+            return
+        COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        COOKIES_FILE.write_text(raw, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _download_direct_media_url(url: str) -> Tuple[Optional[str], Optional[bytes], Optional[str]]:
+    """Fetch direct MP4/MOV/WebM/MKV URLs over HTTP without requiring yt-dlp or YouTube cookies."""
+    from urllib.parse import urlparse
+
+    clean_url = (url or "").strip()
+    parsed = urlparse(clean_url)
+    host = (parsed.netloc or "").lower()
+    path_lower = (parsed.path or "").lower()
+    ext_match = re.search(r"\.(mp4|mov|webm|mkv|m4v)$", path_lower)
+    is_social_page = any(
+        dom in host
+        for dom in ("youtube.com", "youtu.be", "instagram.com", "tiktok.com", "facebook.com", "x.com", "twitter.com")
+    )
+    if is_social_page and not ext_match:
+        return None, None, None
+
+    max_bytes = 140 * 1024 * 1024
+    try:
+        with requests.get(
+            clean_url,
+            stream=True,
+            allow_redirects=True,
+            timeout=(10, 45),
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        ) as resp:
+            if resp.status_code >= 400:
+                if ext_match:
+                    return None, None, f"Direct video URL returned HTTP {resp.status_code}."
+                return None, None, None
+
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            is_video_ct = content_type.startswith("video/")
+            is_binary_ct = content_type in ("application/octet-stream", "binary/octet-stream")
+            if not (is_video_ct or (ext_match and (is_binary_ct or not content_type.startswith(("text/", "application/json"))))):
+                return None, None, None
+
+            cl_hdr = resp.headers.get("Content-Length")
+            if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > max_bytes:
+                return None, None, "Direct video URL exceeds the 140 MB size limit."
+
+            chunks: List[bytes] = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    return None, None, "Direct video URL exceeds the 140 MB size limit."
+                chunks.append(chunk)
+
+            payload = b"".join(chunks)
+            if len(payload) <= 4096:
+                return None, None, "Direct video URL returned an empty or invalid clip."
+
+            ext = ext_match.group(1) if ext_match else (
+                "webm" if "webm" in content_type else ("mov" if "quicktime" in content_type else "mp4")
+            )
+            return f"direct_clip.{ext}", payload, None
+    except requests.RequestException as exc:
+        if ext_match:
+            return None, None, f"Could not reach direct video URL ({str(exc)[:110]})."
+        return None, None, None
 
 
 def _is_youtube_bot_or_auth_error(err_msg: str) -> bool:
@@ -1258,10 +1361,16 @@ def _is_youtube_bot_or_auth_error(err_msg: str) -> bool:
 
 
 def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes], Optional[str]]:
-    """Download the exact video file for a trending URL using yt-dlp with multi-client & cookie fallbacks."""
+    """Download the exact video file for a trending URL using direct HTTP video or yt-dlp fallbacks."""
     clean_url = (url or "").strip()
     if not clean_url or not re.match(r"^https?://", clean_url, re.I):
         return None, None, "Trend item has no valid downloadable video URL — upload your saved clip manually in the editor."
+
+    direct_name, direct_bytes, direct_err = _download_direct_media_url(clean_url)
+    if direct_name and direct_bytes:
+        return direct_name, direct_bytes, None
+    if direct_err:
+        return None, None, f"{direct_err} Upload the clip manually in the editor."
 
     yt_cmd = _find_yt_dlp_cmd()
     if not yt_cmd:
@@ -1387,10 +1496,14 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
                     continue
                 if not has_aud:
                     logger.warning("yt-dlp %s lacked audio stream for %s — checking fallback with audio.", label, clean_url)
+                    if use_cookies:
+                        _persist_refreshed_cookies(temp_cookies)
                     if video_only_fallback is None:
                         video_only_fallback = (best_file.name, best_file.read_bytes())
                     continue
 
+            if use_cookies:
+                _persist_refreshed_cookies(temp_cookies)
             return best_file.name, best_file.read_bytes(), None
 
     if video_only_fallback is not None:
@@ -1404,17 +1517,17 @@ def _download_trend_clip_bytes(url: str) -> Tuple[Optional[str], Optional[bytes]
                 return (
                     None,
                     None,
-                    "Uploaded cookies.txt has no signed-in YouTube login cookies (LOGIN_INFO/SID missing). Sign into YouTube in Incognito first, then export cookies.txt.",
+                    "Cookies file is missing YouTube sign-in tokens (LOGIN_INFO/SID). Sign into YouTube in Incognito first, then re-export cookies.txt.",
                 )
             return (
                 None,
                 None,
-                f"YouTube blocked the server download ({detail_err or 'expired cookies or bot check'}). Refresh YouTube Cookies in Settings, or upload the clip manually.",
+                "YouTube blocked Render's server IP (cookies expired or bot check). Refresh cookies in Settings, paste a Direct MP4 URL below, or upload the clip.",
             )
         return (
             None,
             None,
-            f"YouTube blocked cloud server download ({detail_err or 'bot check'}). Open Settings -> YouTube Cookies to add cookies.txt, or upload the clip manually.",
+            "YouTube blocked Render's server IP (bot check). Add YouTube Cookies in Settings, paste a Direct MP4 URL below, or upload the clip.",
         )
 
     hint = detail_err or "Source blocked automated download."

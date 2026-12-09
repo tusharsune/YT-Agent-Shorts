@@ -1362,6 +1362,13 @@ html, body { max-width: 100%; overflow-x: clip; }
 
   .mob-stack-grid { grid-template-columns: 1fr !important; }
   .studio-preview-stage { max-height: 38vh; margin: 0 auto; width: auto; max-width: 240px; }
+  .studio-preview-stage.is-empty {
+    max-height: none;
+    width: 100%;
+    max-width: 100%;
+    aspect-ratio: auto;
+    min-height: 220px;
+  }
   .studio-edit-grid { gap: 12px; }
 
   .toast-stack {
@@ -1576,6 +1583,31 @@ html, body { max-width: 100%; overflow-x: clip; }
   align-items: center;
   justify-content: center;
   position: relative;
+}
+.studio-preview-stage.is-empty {
+  aspect-ratio: auto;
+  min-height: 280px;
+  max-height: none;
+}
+.studio-direct-url-row {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  max-width: 310px;
+  margin-top: 6px;
+}
+.studio-direct-url-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 0.78rem;
+  border-radius: 7px;
+  border: 1px solid rgba(255,255,255,0.22);
+  background: rgba(0,0,0,0.28);
+  color: #fff;
+}
+.studio-direct-url-row input::placeholder {
+  color: rgba(255,255,255,0.6);
 }
 .studio-preview-stage video {
   width: 100%;

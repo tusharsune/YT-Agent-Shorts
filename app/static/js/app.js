@@ -6191,6 +6191,15 @@ function _setStudioFetchErrorNote(msg = '') {
   el.classList.toggle('hidden', !clean);
 }
 
+function _setStudioEmptyState(isEmpty) {
+  const stage = document.getElementById('studio-preview-stage');
+  const vidEl = document.getElementById('studio-edit-video');
+  const vidEmpty = document.getElementById('studio-edit-video-empty');
+  if (stage) stage.classList.toggle('is-empty', Boolean(isEmpty));
+  if (vidEl) vidEl.classList.toggle('hidden', Boolean(isEmpty));
+  if (vidEmpty) vidEmpty.classList.toggle('hidden', !isEmpty);
+}
+
 async function _applyLoadedStudioSourceResponse(epId, res) {
   const vidEl = document.getElementById('studio-edit-video');
   const newVer = res.output_version || Date.now();
@@ -6212,14 +6221,12 @@ async function _applyLoadedStudioSourceResponse(epId, res) {
     }
   }
 
-  const vidEmpty = document.getElementById('studio-edit-video-empty');
   if (vidEl && res.output_file) {
     _setStudioFetchErrorNote('');
     _setStudioBakedState({}, true);
     vidEl.removeAttribute('src');
     _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
-    vidEl.classList.remove('hidden');
-    if (vidEmpty) vidEmpty.classList.add('hidden');
+    _setStudioEmptyState(false);
     onStudioControlPreview();
   }
   const dlBtn = document.getElementById('studio-download-mp4-btn');
@@ -6255,17 +6262,23 @@ async function uploadStudioSourceClip(file) {
   }
 }
 
-async function retryFetchStudioSourceClip() {
+async function retryFetchStudioSourceClip(overrideUrl = '') {
   const epId = document.getElementById('edit-ep-id')?.value;
   if (!epId) return;
   _setStudioFetchErrorNote('');
   setStudioVideoLoader(true, 'Fetching video from source URL...');
   try {
+    const cleanOverride = String(overrideUrl || '').trim();
     const res = await apiJson(`/api/episodes/${encodeURIComponent(epId)}/fetch-source-video`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
+      body: JSON.stringify(cleanOverride ? { source_url: cleanOverride } : {})
     });
+    if (cleanOverride) {
+      const epObj = state.episodes.find((x) => x.id === epId);
+      if (epObj) epObj.source_video_url = cleanOverride;
+      document.getElementById('btn-retry-fetch-source')?.classList.remove('hidden');
+    }
     if (res?.downloaded && res.render) {
       await _applyLoadedStudioSourceResponse(epId, res.render);
       showToast(res.render.message || 'Video fetched and ready for editing!');
@@ -6280,6 +6293,17 @@ async function retryFetchStudioSourceClip() {
   } finally {
     setStudioVideoLoader(false);
   }
+}
+
+async function fetchStudioSourceFromInput() {
+  const inp = document.getElementById('studio-direct-url-input');
+  const rawUrl = (inp?.value || '').trim();
+  if (!/^https?:\/\//i.test(rawUrl)) {
+    showToast('Paste a valid http:// or https:// video URL first.', 'error');
+    inp?.focus();
+    return;
+  }
+  await retryFetchStudioSourceClip(rawUrl);
 }
 
 function _readCurrentStudioVisualState() {
@@ -6688,8 +6712,7 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
   if (vidEl && outRel) {
     vidEl.removeAttribute('src');
     _syncStudioVideoSourceForMode(initSubtab);
-    vidEl.classList.remove('hidden');
-    if (vidEmpty) vidEmpty.classList.add('hidden');
+    _setStudioEmptyState(false);
     vidEl.ontimeupdate = () => {
       if (readout) {
         const dur = Number.isFinite(vidEl.duration) ? vidEl.duration.toFixed(1) : '?';
@@ -6698,9 +6721,10 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
     };
   } else if (vidEl) {
     vidEl.removeAttribute('src');
-    vidEl.classList.add('hidden');
-    if (vidEmpty) vidEmpty.classList.remove('hidden');
+    _setStudioEmptyState(true);
   }
+  const urlInp = document.getElementById('studio-direct-url-input');
+  if (urlInp) urlInp.value = '';
   const retryFetchBtn = document.getElementById('btn-retry-fetch-source');
   if (retryFetchBtn) {
     retryFetchBtn.classList.toggle('hidden', !ep.source_video_url);
@@ -6963,17 +6987,15 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
     }
     const latestEp = state.episodes.find((x) => x.id === epId);
     const vidEl = document.getElementById('studio-edit-video');
-    const vidEmpty = document.getElementById('studio-edit-video-empty');
     if (latestEp?.output_file && vidEl) {
       _studioAudioState.outRel = latestEp.output_file;
       _studioAudioState.outVer = latestEp.output_version || Date.now();
       vidEl.removeAttribute('src');
       _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
-      vidEl.classList.remove('hidden');
-      if (vidEmpty) vidEmpty.classList.add('hidden');
+      _setStudioEmptyState(false);
     } else {
-      if (vidEl) { vidEl.removeAttribute('src'); vidEl.classList.add('hidden'); }
-      if (vidEmpty) vidEmpty.classList.remove('hidden');
+      if (vidEl) vidEl.removeAttribute('src');
+      _setStudioEmptyState(true);
       _setStudioFetchErrorNote(err.message);
     }
     showToast(`Edit failed: ${err.message}`, 'error');
