@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -208,9 +209,19 @@ def _is_low_mem_env() -> bool:
 
 def _ffmpeg_encode_flags(default_preset: str = "veryfast") -> List[str]:
     if _is_low_mem_env():
-        threads = os.environ.get("FFMPEG_THREADS", "2").strip() or "2"
-        return ["-threads", threads, "-preset", "veryfast"]
+        threads = os.environ.get("FFMPEG_THREADS", "1").strip() or "1"
+        return [
+            "-threads", threads,
+            "-preset", "superfast",
+            "-x264-params", "rc-lookahead=10:ref=1:bframes=0:sync-lookahead=0",
+        ]
     return ["-preset", default_preset]
+
+
+def _ffmpeg_quality_flags(default_crf: str = "18") -> List[str]:
+    if _is_low_mem_env():
+        return ["-crf", "21", "-profile:v", "main"]
+    return ["-crf", default_crf, "-profile:v", "high"]
 
 
 def _ffmpeg_timeout_sec() -> int:
@@ -1032,12 +1043,13 @@ def replace_episode_source_video(
             if not has_audio:
                 cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
 
-            vf = "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=30,setsar=1,format=yuv420p"
+            max_dim_w, max_dim_h = (720, 1280) if _is_low_mem_env() else (1920, 1920)
+            vf = f"scale='min({max_dim_w},iw)':'min({max_dim_h},ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=30,setsar=1,format=yuv420p"
             cmd += [
                 "-vf", vf,
                 "-map", "0:v:0",
                 "-map", "0:a:0" if has_audio else "1:a:0",
-                "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), "-crf", "19", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), *_ffmpeg_quality_flags("19"), "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
                 "-shortest",
                 "-movflags", "+faststart",
@@ -1088,6 +1100,12 @@ def _level_ratio_to_gain(ratio: float) -> float:
 
 
 def _aspect_dimensions(aspect_ratio: str) -> Tuple[int, int]:
+    if _is_low_mem_env():
+        return {
+            "16:9": (1280, 720),
+            "1:1": (720, 720),
+            "4:5": (720, 900),
+        }.get(aspect_ratio, (720, 1280))
     return {
         "16:9": (1920, 1080),
         "1:1": (1080, 1080),
@@ -1330,9 +1348,17 @@ def _apply_edits_and_music_ffmpeg(
 
             ov_raw = str(ed.get("overlay_text") or "").strip()
             if ov_raw:
-                esc_txt = _escape_drawtext_text(ov_raw)
+                wrapped_lines: List[str] = []
+                for raw_ln in ov_raw.splitlines():
+                    s_ln = raw_ln.strip()
+                    if s_ln:
+                        wrapped_lines.append(textwrap.fill(s_ln, width=26))
+                ov_file = edit_tmp_dir / "overlay_text.txt"
+                ov_file.write_text("\n".join(wrapped_lines) or ov_raw, encoding="utf-8")
+                ov_file_esc = str(ov_file).replace("\\", "/").replace(":", "\\:")
                 font_esc = _find_drawtext_font()
-                fsize = int(ed.get("overlay_size") or 58)
+                raw_fsize = int(ed.get("overlay_size") or 58)
+                fsize = max(20, int(round(raw_fsize * (tw / 1080.0))))
                 pos = ed.get("overlay_pos", "top")
                 y_expr = "h*0.10" if pos == "top" else ("(h-text_h)/2" if pos == "center" else "h*0.82-text_h")
                 style = ed.get("overlay_style", "shadow")
@@ -1340,7 +1366,8 @@ def _apply_edits_and_music_ffmpeg(
                 if font_esc:
                     dt_parts.append(f"fontfile='{font_esc}'")
                 dt_parts += [
-                    f"text='{esc_txt}'",
+                    f"textfile='{ov_file_esc}'",
+                    "expansion=none",
                     f"fontsize={fsize}",
                     "fontcolor=white",
                     "x=(w-text_w)/2",
@@ -1501,7 +1528,7 @@ def _apply_edits_and_music_ffmpeg(
                 "-filter_complex", v_graph,
                 "-map", "[vout]",
                 "-map", "1:a:0",
-                "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), *_ffmpeg_quality_flags("18"), "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
                 "-t", f"{effective_dur:.3f}",
                 "-shortest",
@@ -1798,6 +1825,14 @@ def apply_episode_video_edits(
         ffmpeg_exe = _find_ffmpeg_exe()
         music_path, music_vol = _find_episode_music(episode_id)
 
+        if ffmpeg_exe and not _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4) and _is_valid_mp4(ffmpeg_exe, output_file, min_dur=0.4):
+            try:
+                tmp_seed = raw_cache_file.with_name(f".seed_{int(time.time() * 1000)}.mp4")
+                shutil.copy2(str(output_file), str(tmp_seed))
+                _safe_replace_file(tmp_seed, raw_cache_file)
+            except Exception:
+                pass
+
         if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4):
             try:
                 _apply_edits_and_music_ffmpeg(
@@ -1843,6 +1878,14 @@ def remix_episode_music(episode_id: str) -> Dict[str, Any]:
         ffmpeg_exe = _find_ffmpeg_exe()
         music_path, music_vol = _find_episode_music(episode_id)
         edits = _read_episode_video_edits(episode_id)
+
+        if ffmpeg_exe and not _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4) and _is_valid_mp4(ffmpeg_exe, output_file, min_dur=0.4):
+            try:
+                tmp_seed = raw_cache_file.with_name(f".seed_{int(time.time() * 1000)}.mp4")
+                shutil.copy2(str(output_file), str(tmp_seed))
+                _safe_replace_file(tmp_seed, raw_cache_file)
+            except Exception:
+                pass
 
         if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4):
             try:
@@ -1893,6 +1936,14 @@ def _assemble_episode_video_locked(episode_id: str) -> Dict[str, Any]:
     raw_cache_file = ep_path / "raw_no_music.mp4"
 
     if not usable_scenes:
+        if ffmpeg_exe and not _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4) and _is_valid_mp4(ffmpeg_exe, output_file, min_dur=0.4):
+            try:
+                tmp_seed = raw_cache_file.with_name(f".seed_{int(time.time() * 1000)}.mp4")
+                shutil.copy2(str(output_file), str(tmp_seed))
+                _safe_replace_file(tmp_seed, raw_cache_file)
+            except Exception:
+                pass
+
         if ffmpeg_exe and _is_valid_mp4(ffmpeg_exe, raw_cache_file, min_dur=0.4):
             try:
                 _apply_edits_and_music_ffmpeg(
@@ -1919,6 +1970,12 @@ def _assemble_episode_video_locked(episode_id: str) -> Dict[str, Any]:
                 }
             except Exception as e:
                 return {"status": "error", "message": f"FFmpeg rebuild failed: {str(e)}", "error_detail": str(e)}
+        ep_meta = read_json(ep_path / "meta.json", {})
+        if isinstance(ep_meta, dict) and ep_meta.get("direct_edit"):
+            return {
+                "status": "error",
+                "message": "Video source clip is missing (server restarted on ephemeral storage). Upload or retry auto-fetch in the editor.",
+            }
         return {
             "status": "pending_media",
             "message": "No fulfilled video clips or images found yet. Upload scene visuals first."

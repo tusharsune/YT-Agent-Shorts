@@ -3025,7 +3025,7 @@ async function renderEpisodeTracker(container) {
               </div>
             ` : '')}
             ${vidUrl ? `
-              <video id="ep-video-player-${escapeAttr(ep.id)}" controls playsinline preload="metadata" src="${escapeAttr(vidUrl)}"></video>
+              <video id="ep-video-player-${escapeAttr(ep.id)}" controls playsinline preload="metadata" src="${escapeAttr(vidUrl)}" onerror="onTrackerVideoLoadError('${escapeAttr(ep.id)}', this)"></video>
               <div style="width:100%; padding:8px 10px; background:var(--pine); color:var(--paper); display:flex; justify-content:space-between; align-items:center; font-size:0.76rem;">
                 <span>final_render.mp4</span>
                 <a href="${escapeAttr(resolveAssetUrl(ep.output_file))}" download="final_render.mp4" style="color:var(--teal); font-weight:700; text-decoration:none;">Download MP4</a>
@@ -3453,6 +3453,18 @@ async function triggerEpisodeAssembly(epId) {
     await refreshNavBadges();
     await renderCurrentRoute();
   }
+}
+
+function onTrackerVideoLoadError(epId, vidEl) {
+  const box = vidEl?.closest('.tracker-video-box');
+  if (!box || box.querySelector('.tracker-video-empty')) return;
+  box.innerHTML = `
+    <div class="tracker-video-empty">
+      <strong>Clip File Not Available</strong>
+      <span>This rendered clip is no longer on the server (e.g. Render restarted). Open the editor to re-fetch or upload the clip.</span>
+      <button type="button" class="btn btn-primary btn-small" style="margin-top:8px;" onclick="openEditEpisodeModal('${escapeAttr(epId)}')">Open Video Editor</button>
+    </div>
+  `;
 }
 
 function releaseEpisodeMediaHandles(epId) {
@@ -6677,6 +6689,12 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
                 if (job.stage) stageText = job.stage;
                 return;
               }
+              if (job.status === 'idle') {
+                settled = true;
+                cleanup();
+                reject(new Error('Render interrupted because the server restarted (512 MB memory limit). Try again or trim the clip shorter.'));
+                return;
+              }
               settled = true;
               const out = job.result || job;
               if (out?.status === 'ready' || out?.output_file || job.status === 'ready') {
@@ -6762,7 +6780,29 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
       await renderCurrentRoute();
     }
   } catch (err) {
-    showToast(`Edit failed: ${err.message}`);
+    _invalidateApiCache();
+    delete state.trackerStoryboards[epId];
+    const freshEps = await apiJson('/api/episodes?filter=all', { silentLoader: true, forceNetwork: true }).catch(() => null);
+    if (Array.isArray(freshEps)) {
+      state.episodes = freshEps;
+    }
+    const latestEp = state.episodes.find((x) => x.id === epId);
+    const vidEl = document.getElementById('studio-edit-video');
+    const vidEmpty = document.getElementById('studio-edit-video-empty');
+    if (latestEp?.output_file && vidEl) {
+      _studioAudioState.outRel = latestEp.output_file;
+      _studioAudioState.outVer = latestEp.output_version || Date.now();
+      vidEl.removeAttribute('src');
+      _syncStudioVideoSourceForMode(_studioAudioState.mode || 'video');
+      vidEl.classList.remove('hidden');
+      if (vidEmpty) vidEmpty.classList.add('hidden');
+    } else {
+      if (vidEl) { vidEl.removeAttribute('src'); vidEl.classList.add('hidden'); }
+      if (vidEmpty) vidEmpty.classList.remove('hidden');
+      _setStudioFetchErrorNote(err.message);
+    }
+    showToast(`Edit failed: ${err.message}`, 'error');
+    await renderCurrentRoute();
   } finally {
     setStudioVideoLoader(false);
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); btn.textContent = 'Apply Edits to Video →'; }
