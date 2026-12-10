@@ -46,19 +46,36 @@ function fillStoryTopicPreset(name) {
   inp.focus();
 }
 
+function _stripMediaExt(name) {
+  return String(name || '').replace(/\.(png|jpg|jpeg|webp|mp4|mov|webm|mkv|mp3|wav|m4a|aac|ogg)$/i, '');
+}
+
+function _copyIconBtn(copyVal, label) {
+  return `
+    <button type="button" class="story-copy-icon-btn" title="Copy ${escapeAttr(label)}" aria-label="Copy ${escapeAttr(label)}" data-copy="${escapeAttr(copyVal)}" onclick="event.stopPropagation(); copyText(this.dataset.copy || '', '${escapeAttr(label)}')">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+      </svg>
+    </button>
+  `;
+}
+
 function copyAllPartPrompts(epId) {
   const { part } = _getActiveSeriesAndPart();
   if (!part || part.episode_id !== epId) return;
+  const thumbStem = _stripMediaExt(part.thumbnail_filename || `${epId}_thumb`);
   const lines = [
     `=== ${part.title || epId} ===`,
     '',
-    `[THUMBNAIL PROMPT — Save as: ${part.thumbnail_filename || `${epId}_thumb.png`}]`,
+    `[THUMBNAIL PROMPT — Save as: ${thumbStem}]`,
     `Thumbnail Text: ${part.thumbnail_text || ''}`,
     part.thumbnail_prompt || '',
     '',
   ];
   for (const sc of part.scenes || []) {
-    lines.push(`[BEAT ${sc.scene_number}: ${sc.title || ''} — Save as: ${sc.expected_filename}]`);
+    const beatStem = _stripMediaExt(sc.expected_filename || `${epId}_s${sc.scene_number}_img`);
+    lines.push(`[BEAT ${sc.scene_number}: ${sc.title || ''} — Save as: ${beatStem}]`);
     lines.push(`Line: "${sc.voice_line || ''}"`);
     lines.push(`Prompt: ${sc.image_prompt || ''}`);
     lines.push('');
@@ -231,21 +248,27 @@ function _renderStoryPartWorkspace(part) {
   const hasThumb = Boolean(part.thumbnail_url);
   const hasVideo = Boolean(outRel);
 
+  const thumbStem = _stripMediaExt(part.thumbnail_filename || `${epId}_thumb`);
+
   const scenesHtml = (part.scenes || [])
     .map((sc, idx) => {
       const uploadedName = orderedImages[idx] || null;
+      const beatStem = _stripMediaExt(sc.expected_filename || `${epId}_s${sc.scene_number}_img`);
       return `
         <div class="story-beat-row">
           <div class="story-beat-head">
             <span class="step-pill">Beat ${sc.scene_number}</span>
             <strong style="font-size:0.84rem;">${escapeHtml(sc.title || '')}</strong>
-            <span class="story-file-tag">${escapeHtml(sc.expected_filename)}</span>
-            <span class="qstatus-pill ${uploadedName ? 'is-ok' : ''}">${uploadedName ? `Uploaded` : 'Pending Image'}</span>
+            <span class="story-name-copy-wrap">
+              <code class="story-file-tag">${escapeHtml(beatStem)}</code>
+              ${_copyIconBtn(beatStem, `Beat ${sc.scene_number} Image Name`)}
+            </span>
+            <span class="qstatus-pill ${uploadedName ? 'is-ok' : ''}">${uploadedName ? 'Uploaded' : 'Pending Image'}</span>
           </div>
           <p class="story-beat-voice">"${escapeHtml(sc.voice_line || '')}"</p>
           <div class="story-beat-prompt-row">
             <div class="qprompt-box" style="flex:1; padding:8px 10px; font-size:0.76rem;">${escapeHtml(sc.image_prompt || '')}</div>
-            <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(sc.image_prompt || '')}, 'Beat ${sc.scene_number} Prompt')">Copy</button>
+            <button type="button" class="btn btn-small" data-copy="${escapeAttr(sc.image_prompt || '')}" onclick="copyText(this.dataset.copy || '', 'Beat ${sc.scene_number} Prompt')">Copy</button>
           </div>
         </div>
       `;
@@ -256,11 +279,15 @@ function _renderStoryPartWorkspace(part) {
     ? orderedImages
         .map((fn, idx) => {
           const url = resolveAssetUrl(imageUrls[fn] || '');
+          const cleanTileStem = _stripMediaExt(fn);
           return `
             <div class="story-thumb-tile">
               <div class="story-thumb-num">#${idx + 1}</div>
-              <img src="${escapeAttr(url)}" alt="${escapeAttr(fn)}" loading="lazy" />
-              <div class="story-thumb-name" title="${escapeAttr(fn)}">${escapeHtml(fn)}</div>
+              <img src="${escapeAttr(url)}" alt="${escapeAttr(cleanTileStem)}" loading="lazy" />
+              <div class="story-thumb-name-row">
+                <span class="story-thumb-name" title="${escapeAttr(cleanTileStem)}">${escapeHtml(cleanTileStem)}</span>
+                ${_copyIconBtn(cleanTileStem, 'Image Name')}
+              </div>
               <div class="story-thumb-acts">
                 <button type="button" class="btn btn-small" title="Move Left" ${idx === 0 ? 'disabled' : ''} onclick="moveStoryImage('${escapeAttr(epId)}', ${idx}, -1)">←</button>
                 <button type="button" class="btn btn-small" title="Move Right" ${idx === orderedImages.length - 1 ? 'disabled' : ''} onclick="moveStoryImage('${escapeAttr(epId)}', ${idx}, 1)">→</button>
@@ -270,7 +297,7 @@ function _renderStoryPartWorkspace(part) {
           `;
         })
         .join('')
-    : '<div class="story-empty-gallery">No cartoon images uploaded yet. Tap <strong>Upload Ordered Images</strong> above to drop <code>01.png</code>..<code>10.png</code> in sequence.</div>';
+    : '<div class="story-empty-gallery">No cartoon images uploaded yet. Tap <strong>Upload Ordered Images</strong> above to drop ordered image files in sequence.</div>';
 
   return `
     <!-- Quick Progress Strip -->
@@ -295,13 +322,17 @@ function _renderStoryPartWorkspace(part) {
                 <span class="spec-chip">Text: ${escapeHtml(part.thumbnail_text || '')}</span>
               </div>
             </div>
-            <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.title || '')}, 'Part Title')">Copy Title</button>
+            <button type="button" class="btn btn-small" data-copy="${escapeAttr(part.title || '')}" onclick="copyText(this.dataset.copy || '', 'Part Title')">Copy Title</button>
           </div>
           <div style="font-weight:700; font-size:0.95rem; color:var(--pine);">${escapeHtml(part.title || ep.title || '')}</div>
           <div class="qprompt-box" style="font-size:0.78rem; padding:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; font-family:var(--font-body);">
-              <span style="font-size:0.76rem; font-weight:700; color:var(--coral);">Thumbnail Prompt · Save as: <code>${escapeHtml(part.thumbnail_filename || `${epId}_thumb.png`)}</code></span>
-              <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.thumbnail_prompt || '')}, 'Thumbnail Prompt')">Copy Prompt</button>
+              <span class="story-name-copy-wrap" style="font-size:0.76rem; font-weight:700; color:var(--coral);">
+                <span>Thumbnail Prompt · Save as:</span>
+                <code>${escapeHtml(thumbStem)}</code>
+                ${_copyIconBtn(thumbStem, 'Thumbnail Name')}
+              </span>
+              <button type="button" class="btn btn-small" data-copy="${escapeAttr(part.thumbnail_prompt || '')}" onclick="copyText(this.dataset.copy || '', 'Thumbnail Prompt')">Copy Prompt</button>
             </div>
             ${escapeHtml(part.thumbnail_prompt || '')}
           </div>
@@ -320,7 +351,7 @@ function _renderStoryPartWorkspace(part) {
                   Flash as 0.25s opening cover frame
                 </label>
               </div>
-              <span class="hint">Also works in Smart Auto-Upload using <code>${escapeHtml(part.thumbnail_filename || `${epId}_thumb.png`)}</code>.</span>
+              <span class="hint">Also works in Smart Auto-Upload using <code>${escapeHtml(thumbStem)}</code>.</span>
             </div>
           </div>
         </div>
@@ -332,7 +363,7 @@ function _renderStoryPartWorkspace(part) {
               <strong>Narration Script, Voiceover &amp; BGM</strong>
               <div style="font-size:0.78rem; color:var(--ink-muted);">Record 1 full voice file reading the script below — FFmpeg syncs your images to pauses automatically.</div>
             </div>
-            <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.narration_text || cfg.caption_script || '')}, 'Full Narration Script')">Copy Script</button>
+            <button type="button" class="btn btn-small" data-copy="${escapeAttr(part.narration_text || cfg.caption_script || '')}" onclick="copyText(this.dataset.copy || '', 'Full Narration Script')">Copy Script</button>
           </div>
           <div class="story-narration-preview">${escapeHtml(part.narration_text || cfg.caption_script || '')}</div>
           <div class="story-audio-controls">

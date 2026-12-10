@@ -2678,12 +2678,45 @@ html, body { max-width: 100%; overflow-x: clip; }
   object-fit: cover;
   border-radius: 4px;
 }
+.story-thumb-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
 .story-thumb-name {
   font-size: 0.7rem;
   color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+.story-name-copy-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.story-copy-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--pine);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.story-copy-icon-btn:hover {
+  background: var(--teal-tint);
+  border-color: var(--teal);
 }
 .story-thumb-acts { display: flex; gap: 4px; justify-content: space-between; }
 .story-thumb-acts .btn-small { padding: 2px 6px; font-size: 0.72rem; min-height: 24px; }
