@@ -291,35 +291,59 @@ function _setStudioMusicControlsEnabled(hasMusic) {
   }
 }
 
+function _execCopyTextareaFallback(val) {
+  const activeBefore = document.activeElement;
+  const ta = document.createElement('textarea');
+  ta.value = val;
+  ta.setAttribute('aria-hidden', 'true');
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;padding:0;border:0;outline:none;box-shadow:none;background:transparent;opacity:0.01;font-size:16px;';
+  document.body.appendChild(ta);
+  let ok = false;
+  try {
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, val.length);
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    ta.remove();
+    if (activeBefore && typeof activeBefore.focus === 'function') {
+      try { activeBefore.focus({ preventScroll: true }); } catch {}
+    }
+  }
+  return Boolean(ok);
+}
+
 async function copyText(text, label) {
   const val = String(text ?? '');
+  if (!val.trim()) {
+    showToast(`Nothing to copy for ${label || 'item'}`, 'error');
+    return false;
+  }
+  let syncedOk = false;
+  if (!window.isSecureContext || !navigator.clipboard?.writeText) {
+    syncedOk = _execCopyTextareaFallback(val);
+    if (syncedOk) {
+      showToast(`${label || 'Text'} copied to clipboard`);
+      return true;
+    }
+  }
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(val);
       showToast(`${label || 'Text'} copied to clipboard`);
-      return;
+      return true;
     }
   } catch {
-    // Fall through to execCommand fallback for HTTP LAN / mobile browsers
+    // Fall back to viewport textarea selection copy
   }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = val;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.top = '-9999px';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    if (ok) {
-      showToast(`${label || 'Text'} copied to clipboard`);
-      return;
-    }
-  } catch {}
-  showToast('Clipboard permission blocked by browser');
+  if (!syncedOk && _execCopyTextareaFallback(val)) {
+    showToast(`${label || 'Text'} copied to clipboard`);
+    return true;
+  }
+  showToast('Clipboard blocked in this view — open in Chrome/Edge or press Ctrl+C', 'error');
+  return false;
 }
 
 let _activeLoaders = [];

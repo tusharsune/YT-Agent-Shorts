@@ -61,6 +61,37 @@ function _copyIconBtn(copyVal, label) {
   `;
 }
 
+function copyStoryItem(epId, kind, idx = -1) {
+  const series = _storyState.seriesList.find((s) => (s.parts || []).some((p) => p.episode_id === epId));
+  const part = series?.parts?.find((p) => p.episode_id === epId);
+  if (!part) {
+    showToast('Could not locate item to copy', 'error');
+    return;
+  }
+  const cfg = part.story_config || {};
+  if (kind === 'title') {
+    return copyText(part.title || part.episode?.title || '', 'Part Title');
+  }
+  if (kind === 'thumb_prompt') {
+    return copyText(part.thumbnail_prompt || '', 'Thumbnail Prompt');
+  }
+  if (kind === 'thumb_name') {
+    return copyText(_stripMediaExt(part.thumbnail_filename || `${epId}_thumb`), 'Thumbnail Name');
+  }
+  if (kind === 'script') {
+    return copyText(part.narration_text || cfg.caption_script || '', 'Full Narration Script');
+  }
+  if (kind === 'beat_prompt') {
+    const sc = (part.scenes || [])[idx];
+    return copyText(sc?.image_prompt || '', `Beat ${sc?.scene_number || idx + 1} Prompt`);
+  }
+  if (kind === 'beat_name') {
+    const sc = (part.scenes || [])[idx];
+    const stem = _stripMediaExt(sc?.expected_filename || `${epId}_s${idx + 1}_img`);
+    return copyText(stem, `Beat ${sc?.scene_number || idx + 1} Image Name`);
+  }
+}
+
 function copyAllPartPrompts(epId) {
   const { part } = _getActiveSeriesAndPart();
   if (!part || part.episode_id !== epId) return;
@@ -268,7 +299,7 @@ function _renderStoryPartWorkspace(part) {
           <p class="story-beat-voice">"${escapeHtml(sc.voice_line || '')}"</p>
           <div class="story-beat-prompt-row">
             <div class="qprompt-box" style="flex:1; padding:8px 10px; font-size:0.76rem;">${escapeHtml(sc.image_prompt || '')}</div>
-            <button type="button" class="btn btn-small" data-copy="${escapeAttr(sc.image_prompt || '')}" onclick="copyText(this.dataset.copy || '', 'Beat ${sc.scene_number} Prompt')">Copy</button>
+            <button type="button" class="btn btn-small" onclick="copyStoryItem('${escapeAttr(epId)}', 'beat_prompt', ${idx})">Copy</button>
           </div>
         </div>
       `;
@@ -322,7 +353,7 @@ function _renderStoryPartWorkspace(part) {
                 <span class="spec-chip">Text: ${escapeHtml(part.thumbnail_text || '')}</span>
               </div>
             </div>
-            <button type="button" class="btn btn-small" data-copy="${escapeAttr(part.title || '')}" onclick="copyText(this.dataset.copy || '', 'Part Title')">Copy Title</button>
+            <button type="button" class="btn btn-small" onclick="copyStoryItem('${escapeAttr(epId)}', 'title')">Copy Title</button>
           </div>
           <div style="font-weight:700; font-size:0.95rem; color:var(--pine);">${escapeHtml(part.title || ep.title || '')}</div>
           <div class="qprompt-box" style="font-size:0.78rem; padding:10px;">
@@ -332,7 +363,7 @@ function _renderStoryPartWorkspace(part) {
                 <code>${escapeHtml(thumbStem)}</code>
                 ${_copyIconBtn(thumbStem, 'Thumbnail Name')}
               </span>
-              <button type="button" class="btn btn-small" data-copy="${escapeAttr(part.thumbnail_prompt || '')}" onclick="copyText(this.dataset.copy || '', 'Thumbnail Prompt')">Copy Prompt</button>
+              <button type="button" class="btn btn-small" onclick="copyStoryItem('${escapeAttr(epId)}', 'thumb_prompt')">Copy Prompt</button>
             </div>
             ${escapeHtml(part.thumbnail_prompt || '')}
           </div>
@@ -363,7 +394,7 @@ function _renderStoryPartWorkspace(part) {
               <strong>Narration Script, Voiceover &amp; BGM</strong>
               <div style="font-size:0.78rem; color:var(--ink-muted);">Record 1 full voice file reading the script below — FFmpeg syncs your images to pauses automatically.</div>
             </div>
-            <button type="button" class="btn btn-small" data-copy="${escapeAttr(part.narration_text || cfg.caption_script || '')}" onclick="copyText(this.dataset.copy || '', 'Full Narration Script')">Copy Script</button>
+            <button type="button" class="btn btn-small" onclick="copyStoryItem('${escapeAttr(epId)}', 'script')">Copy Script</button>
           </div>
           <div class="story-narration-preview">${escapeHtml(part.narration_text || cfg.caption_script || '')}</div>
           <div class="story-audio-controls">

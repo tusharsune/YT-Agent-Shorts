@@ -2692,7 +2692,9 @@ html, body { max-width: 100%; overflow-x: clip; }
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: var(--font-mono);
+  user-select: all;
 }
+.story-file-tag { font-size: 0.72rem; color: var(--ink-muted); font-family: var(--font-mono); user-select: all; }
 .story-name-copy-wrap {
   display: inline-flex;
   align-items: center;
