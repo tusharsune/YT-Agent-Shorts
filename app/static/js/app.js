@@ -1138,6 +1138,7 @@ async function navigateTo(route, skipFocus = false) {
     'overview',
     'trend-radar',
     'script-viewer',
+    'story-studio',
     'prompt-queue',
     'episode-tracker',
     'calendar',
@@ -1207,6 +1208,8 @@ function _routeDependencies(route) {
       return ['/api/trends'];
     case 'script-viewer':
       return ['/api/scripts'];
+    case 'story-studio':
+      return ['/api/story-studio/series'];
     case 'prompt-queue': {
       const { status, episodeId, search } = state.promptFilters;
       const params = new URLSearchParams();
@@ -1244,6 +1247,9 @@ async function _executeRouteRenderer(route, container) {
       break;
     case 'script-viewer':
       await renderScriptViewer(container);
+      break;
+    case 'story-studio':
+      await renderStoryStudio(container);
       break;
     case 'calendar':
       await renderCalendar(container);

@@ -681,10 +681,18 @@ def match_file_to_prompt(filename: str, prompts: List[Dict[str, Any]]) -> Option
 
     hook_match = "hook" in base_name
     payoff_match = "payoff" in base_name
+    thumb_match = "thumb" in base_name or "cover" in base_name
     max_scene_num = max((int(x.get("scene_number") or 0) for x in scoped_prompts), default=0)
+
+    if thumb_match and is_img:
+        for p in scoped_prompts:
+            if p.get("is_thumbnail") or p.get("scene_number") == 0 or "thumb" in str(p.get("expected_filename") or "").lower():
+                return p
 
     for p in scoped_prompts:
         if target_type and p.get("type") != target_type:
+            continue
+        if p.get("is_thumbnail") and not thumb_match:
             continue
 
         p_type = p.get("type", "")

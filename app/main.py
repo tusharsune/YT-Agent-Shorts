@@ -23,6 +23,7 @@ from app.services import (
     settings_service,
     auth_service,
     email_service,
+    story_studio_service,
     trend_service,
     youtube_service,
 )
@@ -1353,3 +1354,98 @@ async def youtube_upload_episode_endpoint(episode_id: str, payload: Dict[str, An
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"YouTube upload error: {str(e)}")
+
+
+# ----------------- Cartoon & Image Story Studio API -----------------
+@app.get("/api/story-studio/series")
+def list_story_series_endpoint():
+    return {
+        "items": story_studio_service.list_story_series(),
+        "styles": [
+            {"key": k, "label": k.replace("_", " ").title(), "description": v}
+            for k, v in story_studio_service.ALLOWED_STORY_STYLES.items()
+        ],
+    }
+
+
+@app.post("/api/story-studio/series")
+async def create_story_series_endpoint(payload: Dict[str, Any]):
+    try:
+        forced_raw = payload.get("forced_parts", 0)
+        forced_parts = int(forced_raw) if str(forced_raw).isdigit() else 0
+        return await asyncio.to_thread(
+            story_studio_service.create_story_series,
+            str(payload.get("topic") or ""),
+            str(payload.get("style_key") or "2d_cartoon"),
+            str(payload.get("target_duration") or "45s"),
+            forced_parts,
+            str(payload.get("custom_angle") or ""),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to plan story series: {str(e)}")
+
+
+@app.delete("/api/story-studio/series/{series_id}")
+def delete_story_series_endpoint(series_id: str):
+    if not story_studio_service.delete_story_series(series_id):
+        raise HTTPException(status_code=404, detail="Series not found")
+    return {"status": "success"}
+
+
+@app.get("/api/story-studio/episodes/{episode_id}/config")
+def get_story_episode_config_endpoint(episode_id: str):
+    return story_studio_service.get_episode_story_config(episode_id)
+
+
+@app.put("/api/story-studio/episodes/{episode_id}/config")
+def save_story_episode_config_endpoint(episode_id: str, payload: Dict[str, Any]):
+    return story_studio_service.save_episode_story_config(episode_id, payload or {})
+
+
+@app.post("/api/story-studio/episodes/{episode_id}/images")
+async def upload_story_images_endpoint(
+    episode_id: str,
+    files: List[UploadFile] = File(...),
+    replace: bool = Form(False),
+):
+    pairs: List[Tuple[str, bytes]] = []
+    for f in files:
+        raw = await _read_upload_limited(f, 35 * 1024 * 1024, label=f.filename or "image")
+        pairs.append((f.filename or "beat.png", raw))
+    try:
+        return await asyncio.to_thread(story_studio_service.save_story_images, episode_id, pairs, replace)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/story-studio/episodes/{episode_id}/images/{filename}")
+def delete_story_image_endpoint(episode_id: str, filename: str):
+    return story_studio_service.delete_story_image(episode_id, filename)
+
+
+@app.post("/api/story-studio/episodes/{episode_id}/voice")
+async def upload_story_voice_endpoint(episode_id: str, file: UploadFile = File(...)):
+    raw = await _read_upload_limited(file, 80 * 1024 * 1024, label="voiceover audio")
+    try:
+        return await asyncio.to_thread(story_studio_service.save_story_voice, episode_id, file.filename or "voice.mp3", raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/story-studio/episodes/{episode_id}/thumbnail")
+async def upload_story_thumbnail_endpoint(episode_id: str, file: UploadFile = File(...)):
+    raw = await _read_upload_limited(file, 25 * 1024 * 1024, label="thumbnail image")
+    try:
+        return await asyncio.to_thread(story_studio_service.save_story_thumbnail, episode_id, file.filename or "thumb.png", raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/story-studio/episodes/{episode_id}/build")
+def build_story_video_endpoint(episode_id: str):
+    try:
+        return story_studio_service.start_build_story_video_background(episode_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))

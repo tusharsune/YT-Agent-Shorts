@@ -19,7 +19,7 @@
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches) d.classList.add('motion');
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261209_2" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261210_1" />
 </head>
 <body>
 
@@ -313,6 +313,10 @@
           <a href="#script-viewer" data-nav-id="script-viewer" onclick="navigateTo('script-viewer'); closeMobileNav(); return false;">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l4 4v12H5Z" /><path d="M16 4v4h4M9 12h7M9 16h5" /></svg>
             <span>Scripts &amp; AI</span>
+          </a>
+          <a href="#story-studio" data-nav-id="story-studio" onclick="navigateTo('story-studio'); closeMobileNav(); return false;">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M8 10h8M8 14h5" /></svg>
+            <span>Story Studio</span>
           </a>
           <a href="#prompt-queue" data-nav-id="prompt-queue" onclick="navigateTo('prompt-queue'); closeMobileNav(); return false;">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2" /><path d="M10 7h10" /><circle cx="6" cy="12" r="2" /><path d="M10 12h10" /><circle cx="6" cy="17" r="2" /><path d="M10 17h10" /></svg>
@@ -1128,6 +1132,7 @@
     </div>
   </div>
 
-  <script src="/static/js/app.js?v=20261209_2"></script>
+  <script src="/static/js/app.js?v=20261210_1"></script>
+  <script src="/static/js/story_studio.js?v=20261210_1"></script>
 </body>
 </html>
