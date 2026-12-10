@@ -1,9 +1,10 @@
-/* Story Studio UI — Cartoon & Image-Sequence Series Builder (reuses Episodes, Toolkit & Schedule) */
+/* Story Studio UI — Cartoon & Image-Sequence Series Builder (Pegboard Design System) */
 const _storyState = {
   seriesList: [],
   styles: [],
   activeSeriesId: null,
   activeEpId: null,
+  plannerOpen: null,
   pollTimer: null,
 };
 
@@ -29,70 +30,122 @@ function _getActiveSeriesAndPart() {
   return { series, part };
 }
 
+function toggleStoryPlanner(openState = null) {
+  const cur = _storyState.plannerOpen;
+  _storyState.plannerOpen = openState === null ? !cur : Boolean(openState);
+  const body = document.getElementById('story-planner-body');
+  const btn = document.getElementById('btn-toggle-story-planner');
+  if (body) body.classList.toggle('hidden', !_storyState.plannerOpen);
+  if (btn) btn.textContent = _storyState.plannerOpen ? 'Hide Planner' : '+ Plan New Series';
+}
+
+function fillStoryTopicPreset(name) {
+  const inp = document.getElementById('st-topic');
+  if (!inp) return;
+  inp.value = name;
+  inp.focus();
+}
+
+function copyAllPartPrompts(epId) {
+  const { part } = _getActiveSeriesAndPart();
+  if (!part || part.episode_id !== epId) return;
+  const lines = [
+    `=== ${part.title || epId} ===`,
+    '',
+    `[THUMBNAIL PROMPT — Save as: ${part.thumbnail_filename || `${epId}_thumb.png`}]`,
+    `Thumbnail Text: ${part.thumbnail_text || ''}`,
+    part.thumbnail_prompt || '',
+    '',
+  ];
+  for (const sc of part.scenes || []) {
+    lines.push(`[BEAT ${sc.scene_number}: ${sc.title || ''} — Save as: ${sc.expected_filename}]`);
+    lines.push(`Line: "${sc.voice_line || ''}"`);
+    lines.push(`Prompt: ${sc.image_prompt || ''}`);
+    lines.push('');
+  }
+  copyText(lines.join('\n').trim(), 'All Beat & Thumbnail Prompts');
+}
+
 async function renderStoryStudio(container) {
   _stopStoryBuildPoll();
   const data = await apiJson('/api/story-studio/series');
   _storyState.seriesList = Array.isArray(data?.items) ? data.items : [];
   _storyState.styles = Array.isArray(data?.styles) ? data.styles : [];
 
+  if (_storyState.plannerOpen === null) {
+    _storyState.plannerOpen = _storyState.seriesList.length === 0;
+  }
+
   const { series, part } = _getActiveSeriesAndPart();
+  const showPlanner = _storyState.plannerOpen || !series;
 
   container.innerHTML = `
     <div class="view-head">
       <div>
         <span class="eyebrow">Cartoon &amp; Image Storytelling</span>
         <h1>Story Studio</h1>
-        <p class="view-sub">Enter an app or website — Gemini chooses the smartest curiosity angle, part count (1–3), cartoon beat prompts, and high-CTR thumbnail prompt. Upload images + 1 voiceover, then render smooth transitions &amp; viral captions straight into My Videos.</p>
+        <p class="view-sub">Pick an app or topic — Gemini plans the smartest hook, part count (1–3), cartoon beat prompts, and high-CTR thumbnail prompt. Upload images + 1 voiceover, then render transitions &amp; captions straight into My Videos.</p>
+      </div>
+      <div class="toolbar">
+        ${series ? `<button type="button" id="btn-toggle-story-planner" class="btn btn-primary" onclick="toggleStoryPlanner()">${showPlanner ? 'Hide Planner' : '+ Plan New Series'}</button>` : ''}
       </div>
     </div>
 
-    <div class="card story-planner-card">
-      <div class="card-head">
+    <div class="panel story-planner-panel">
+      <div class="ov-card-head">
         <div>
           <span class="eyebrow">Step 1 · AI Series Blueprint</span>
-          <h2 style="font-size:1.05rem;">Plan New App / Story Series</h2>
+          <h2>Plan New App / Story Series</h2>
         </div>
         <span class="fmt-pill">Gemini Smart Mode</span>
       </div>
-      <form id="story-series-form" onsubmit="submitStorySeriesPlan(event)" class="story-form-grid">
-        <div class="field" style="grid-column: span 2;">
-          <label for="st-topic">App, Website, or Story Topic</label>
-          <input type="text" id="st-topic" required placeholder="e.g. Instagram, WhatsApp, Zomato, Google Maps, Swiggy..." />
+      <div id="story-planner-body" class="story-panel-pad ${showPlanner ? '' : 'hidden'}">
+        <div class="cal-preset-row" style="margin-bottom:12px;">
+          <span style="font-size:0.78rem; color:var(--ink-muted); font-weight:600; align-self:center; margin-right:4px;">Quick topics:</span>
+          ${['Instagram', 'WhatsApp', 'Zomato', 'UPI', 'YouTube', 'Netflix']
+            .map((t) => `<button type="button" class="cal-preset-btn" onclick="fillStoryTopicPreset('${t}')">${t}</button>`)
+            .join('')}
         </div>
-        <div class="field">
-          <label for="st-style">Cartoon / Visual Art Style</label>
-          <select id="st-style">
-            <option value="2d_cartoon" selected>2D Expressive Cartoon (Storytelling)</option>
-            <option value="comic_pop">Graphic Comic Pop</option>
-            <option value="minimal_vector">Minimal Vector Tech Icons</option>
-            <option value="anime_drama">Anime Drama Story</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="st-duration">Target Length per Part</label>
-          <select id="st-duration">
-            <option value="35s">35s Tight Short</option>
-            <option value="45s" selected>45s Story Short</option>
-            <option value="60s">60s Deep Story</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="st-parts">Number of Parts</label>
-          <select id="st-parts">
-            <option value="0" selected>Auto by Gemini (Recommended)</option>
-            <option value="1">1 Standalone Short</option>
-            <option value="2">2-Part Cliffhanger Series</option>
-            <option value="3">3-Part Binge Series</option>
-          </select>
-        </div>
-        <div class="field" style="grid-column: span 2;">
-          <label for="st-angle">Custom Shock Angle (Optional — leave blank so Gemini picks the sharpest hook)</label>
-          <input type="text" id="st-angle" placeholder="Leave blank for Gemini AI to auto-pick the most viral curiosity fact..." />
-        </div>
-        <div style="display:flex; align-items:flex-end; justify-content:flex-end;">
-          <button type="submit" id="btn-plan-story-series" class="btn btn-primary" style="width:100%;">Plan Viral Series →</button>
-        </div>
-      </form>
+        <form id="story-series-form" onsubmit="submitStorySeriesPlan(event)" class="story-form-grid">
+          <div class="field" style="grid-column: span 2;">
+            <label for="st-topic">App, Website, or Story Topic</label>
+            <input type="text" id="st-topic" required placeholder="e.g. Instagram, WhatsApp, Zomato, Google Maps..." />
+          </div>
+          <div class="field">
+            <label for="st-style">Cartoon / Visual Art Style</label>
+            <select id="st-style">
+              <option value="2d_cartoon" selected>2D Expressive Cartoon (Storytelling)</option>
+              <option value="comic_pop">Graphic Comic Pop</option>
+              <option value="minimal_vector">Minimal Vector Tech Icons</option>
+              <option value="anime_drama">Anime Drama Story</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="st-duration">Length per Part</label>
+            <select id="st-duration">
+              <option value="35s">35s Tight Short</option>
+              <option value="45s" selected>45s Story Short</option>
+              <option value="60s">60s Deep Story</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="st-parts">Number of Parts</label>
+            <select id="st-parts">
+              <option value="0" selected>Auto by Gemini (Recommended)</option>
+              <option value="1">1 Standalone Short</option>
+              <option value="2">2-Part Cliffhanger Series</option>
+              <option value="3">3-Part Binge Series</option>
+            </select>
+          </div>
+          <div class="field" style="grid-column: span 2;">
+            <label for="st-angle">Custom Shock Angle (Optional — leave blank for Gemini best hook)</label>
+            <input type="text" id="st-angle" placeholder="Leave blank so Gemini automatically picks the strongest viral curiosity fact..." />
+          </div>
+          <div style="display:flex; align-items:flex-end;">
+            <button type="submit" id="btn-plan-story-series" class="btn btn-primary" style="width:100%;">Plan Viral Series →</button>
+          </div>
+        </form>
+      </div>
     </div>
 
     ${_renderStorySeriesWorkspace(series, part)}
@@ -106,9 +159,9 @@ async function renderStoryStudio(container) {
 function _renderStorySeriesWorkspace(series, part) {
   if (!series) {
     return `
-      <div class="card" style="text-align:center; padding:32px 18px; color:var(--ink-muted);">
-        <strong style="color:var(--pine); display:block; margin-bottom:6px;">No Story Series Created Yet</strong>
-        <span>Type an app name above (like <strong>Instagram</strong>) and click <strong>Plan Viral Series →</strong> to generate scripts, cartoon image prompts, and thumbnail prompts.</span>
+      <div class="panel story-panel-pad" style="text-align:center; color:var(--ink-muted); margin-top:16px;">
+        <strong style="color:var(--pine); display:block; margin-bottom:4px;">Ready to plan your first viral story</strong>
+        <span>Tap a quick topic above (like <strong>Instagram</strong>) and click <strong>Plan Viral Series →</strong>.</span>
       </div>
     `;
   }
@@ -117,9 +170,9 @@ function _renderStorySeriesWorkspace(series, part) {
     .map((s) => {
       const active = s.id === series.id;
       return `
-        <button type="button" class="story-series-chip ${active ? 'is-active' : ''}" onclick="selectStorySeries('${escapeAttr(s.id)}')">
-          <strong>${escapeHtml(s.topic)}</strong>
-          <span>${s.part_count} Part${s.part_count > 1 ? 's' : ''}</span>
+        <button type="button" class="cal-preset-btn story-series-pill" aria-pressed="${active ? 'true' : 'false'}" onclick="selectStorySeries('${escapeAttr(s.id)}')">
+          <span>${escapeHtml(s.topic)}</span>
+          <span class="fmt-pill">${s.part_count}P</span>
         </button>
       `;
     })
@@ -131,7 +184,7 @@ function _renderStorySeriesWorkspace(series, part) {
       const active = part && p.episode_id === part.episode_id;
       const doneReady = Boolean(p.episode?.output_file);
       return `
-        <button type="button" class="story-part-tab ${active ? 'is-active' : ''}" onclick="selectStoryPart('${escapeAttr(series.id)}', '${escapeAttr(p.episode_id)}')">
+        <button type="button" aria-pressed="${active ? 'true' : 'false'}" onclick="selectStoryPart('${escapeAttr(series.id)}', '${escapeAttr(p.episode_id)}')">
           Part ${p.part_number} · ${escapeHtml(p.episode_id)} ${doneReady ? '✓' : ''}
         </button>
       `;
@@ -139,23 +192,24 @@ function _renderStorySeriesWorkspace(series, part) {
     .join('');
 
   return `
-    <div class="story-series-bar">
-      <div class="story-series-chips">${seriesTabs}</div>
-    </div>
+    <div class="story-series-strip">${seriesTabs}</div>
 
-    <div class="card story-workspace-card">
-      <div class="card-head" style="flex-wrap:wrap; gap:10px;">
+    <div class="panel story-workspace-panel">
+      <div class="ov-card-head" style="flex-wrap:wrap; gap:10px;">
         <div>
           <span class="eyebrow">${escapeHtml(series.topic)} · ${escapeHtml(series.part_count)} Part Series</span>
-          <h2 style="font-size:1.12rem;">${escapeHtml(series.smart_angle || series.topic)}</h2>
+          <h2>${escapeHtml(series.smart_angle || series.topic)}</h2>
           <p style="font-size:0.8rem; color:var(--ink-muted); margin-top:3px;">${escapeHtml(series.part_reason || '')}</p>
         </div>
         <button type="button" class="btn btn-small" onclick="removeStorySeries('${escapeAttr(series.id)}')">Remove Series</button>
       </div>
 
-      <div class="story-part-tabs">${partPills}</div>
-
-      ${part ? _renderStoryPartWorkspace(part) : '<p>Select a Part above.</p>'}
+      <div class="story-panel-pad">
+        <div class="story-tabs-bar">
+          <div class="seg" role="tablist" aria-label="Series Parts">${partPills}</div>
+        </div>
+        ${part ? _renderStoryPartWorkspace(part) : '<p>Select a Part above.</p>'}
+      </div>
     </div>
   `;
 }
@@ -170,6 +224,12 @@ function _renderStoryPartWorkspace(part) {
   const outVer = state.renderVersions?.[epId] || ep.output_version || Date.now();
   const buildState = part.assemble_status || { status: 'idle', pct: 0 };
   const isRunning = buildState.status === 'running';
+  const plannedCount = (part.scenes || []).length;
+
+  const hasImages = orderedImages.length > 0;
+  const hasVoice = Boolean(cfg.full_voice_file);
+  const hasThumb = Boolean(part.thumbnail_url);
+  const hasVideo = Boolean(outRel);
 
   const scenesHtml = (part.scenes || [])
     .map((sc, idx) => {
@@ -177,13 +237,14 @@ function _renderStoryPartWorkspace(part) {
       return `
         <div class="story-beat-row">
           <div class="story-beat-head">
-            <span class="fmt-pill">Beat ${sc.scene_number} · ${escapeHtml(sc.title || '')}</span>
+            <span class="step-pill">Beat ${sc.scene_number}</span>
+            <strong style="font-size:0.84rem;">${escapeHtml(sc.title || '')}</strong>
             <span class="story-file-tag">${escapeHtml(sc.expected_filename)}</span>
-            ${uploadedName ? `<span class="badge done">Uploaded: ${escapeHtml(uploadedName)}</span>` : '<span class="badge pending">Needs Image</span>'}
+            <span class="qstatus-pill ${uploadedName ? 'is-ok' : ''}">${uploadedName ? `Uploaded` : 'Pending Image'}</span>
           </div>
           <p class="story-beat-voice">"${escapeHtml(sc.voice_line || '')}"</p>
           <div class="story-beat-prompt-row">
-            <code>${escapeHtml(sc.image_prompt || '')}</code>
+            <div class="qprompt-box" style="flex:1; padding:8px 10px; font-size:0.76rem;">${escapeHtml(sc.image_prompt || '')}</div>
             <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(sc.image_prompt || '')}, 'Beat ${sc.scene_number} Prompt')">Copy</button>
           </div>
         </div>
@@ -209,56 +270,69 @@ function _renderStoryPartWorkspace(part) {
           `;
         })
         .join('')
-    : '<div class="story-empty-gallery">No cartoon images uploaded for this Part yet. Upload your images below in order (1, 2, 3...).</div>';
+    : '<div class="story-empty-gallery">No cartoon images uploaded yet. Tap <strong>Upload Ordered Images</strong> above to drop <code>01.png</code>..<code>10.png</code> in sequence.</div>';
 
   return `
+    <!-- Quick Progress Strip -->
+    <div class="story-checklist">
+      <span class="story-check-chip is-ok">1. Script Ready</span>
+      <span class="story-check-chip ${hasImages ? 'is-ok' : ''}">2. Images (${orderedImages.length}/${plannedCount})</span>
+      <span class="story-check-chip ${hasVoice ? 'is-ok' : ''}">3. Voiceover ${hasVoice ? '✓' : 'Optional'}</span>
+      <span class="story-check-chip ${hasThumb ? 'is-ok' : ''}">4. Thumbnail ${hasThumb ? '✓' : 'Optional'}</span>
+      <span class="story-check-chip ${hasVideo ? 'is-ok' : ''}">5. ${hasVideo ? 'Video Ready ✓' : 'Not Built'}</span>
+    </div>
+
     <div class="story-part-grid">
       <div class="story-col-main">
         <!-- Packaging & Thumbnail Prompt -->
         <div class="story-subcard">
           <div class="story-subcard-head">
             <div>
-              <strong>Title, Hook &amp; High-CTR Thumbnail Prompt</strong>
-              <div style="font-size:0.78rem; color:var(--ink-muted);">Title Score: <strong>${part.title_score ?? '--'}/100</strong> · Hook Score: <strong>${part.hook_score ?? '--'}/100</strong> · Thumbnail Text: <code>${escapeHtml(part.thumbnail_text || '')}</code></div>
+              <strong>Title &amp; High-CTR Thumbnail Prompt</strong>
+              <div class="chips-row" style="margin-top:4px;">
+                <span class="spec-chip">Title: ${part.title_score ?? '--'}/100</span>
+                <span class="spec-chip">Hook: ${part.hook_score ?? '--'}/100</span>
+                <span class="spec-chip">Text: ${escapeHtml(part.thumbnail_text || '')}</span>
+              </div>
             </div>
             <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.title || '')}, 'Part Title')">Copy Title</button>
           </div>
-          <div style="font-weight:700; font-size:0.92rem; color:var(--pine);">${escapeHtml(part.title || ep.title || '')}</div>
-          <div class="story-prompt-box">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
-              <span style="font-size:0.76rem; font-weight:700; color:var(--coral);">Thumbnail Image Prompt · Save file as: <code>${escapeHtml(part.thumbnail_filename || `${epId}_thumb.png`)}</code></span>
+          <div style="font-weight:700; font-size:0.95rem; color:var(--pine);">${escapeHtml(part.title || ep.title || '')}</div>
+          <div class="qprompt-box" style="font-size:0.78rem; padding:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; font-family:var(--font-body);">
+              <span style="font-size:0.76rem; font-weight:700; color:var(--coral);">Thumbnail Prompt · Save as: <code>${escapeHtml(part.thumbnail_filename || `${epId}_thumb.png`)}</code></span>
               <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.thumbnail_prompt || '')}, 'Thumbnail Prompt')">Copy Prompt</button>
             </div>
-            <div style="font-size:0.8rem; color:var(--ink);">${escapeHtml(part.thumbnail_prompt || '')}</div>
+            ${escapeHtml(part.thumbnail_prompt || '')}
           </div>
           <div class="story-thumb-upload-row">
             <div class="story-thumb-preview-mini">
               ${part.thumbnail_url ? `<img src="${escapeAttr(resolveAssetUrl(part.thumbnail_url))}?t=${Date.now()}" alt="Thumbnail" />` : '<span>No Thumb</span>'}
             </div>
-            <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+            <div style="flex:1; display:flex; flex-direction:column; gap:6px; min-width:0;">
               <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                 <label class="btn btn-small" style="cursor:pointer;">
-                  ${part.thumbnail_url ? 'Replace Thumbnail Image' : 'Upload Generated Thumbnail'}
+                  ${part.thumbnail_url ? 'Replace Thumbnail' : 'Upload Thumbnail Image'}
                   <input type="file" accept="image/*" class="hidden" onchange="if(this.files[0]) uploadStoryThumbnailFile('${escapeAttr(epId)}', this.files[0]); this.value='';" />
                 </label>
                 <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; font-weight:600; cursor:pointer;">
                   <input type="checkbox" ${cfg.use_cover_frame !== false ? 'checked' : ''} onchange="saveStoryField('${escapeAttr(epId)}', { use_cover_frame: this.checked })" />
-                  Inject as 0.25s opening cover frame
+                  Flash as 0.25s opening cover frame
                 </label>
               </div>
-              <span class="hint">Tip: You can also drop <code>${escapeHtml(part.thumbnail_filename || `${epId}_thumb.png`)}</code> in Smart Auto-Upload anytime.</span>
+              <span class="hint">Also works in Smart Auto-Upload using <code>${escapeHtml(part.thumbnail_filename || `${epId}_thumb.png`)}</code>.</span>
             </div>
           </div>
         </div>
 
-        <!-- Step 2A: Voiceover + Narration + Music -->
+        <!-- Narration Voiceover + BGM -->
         <div class="story-subcard">
           <div class="story-subcard-head">
             <div>
-              <strong>Narration Voiceover &amp; BGM</strong>
-              <div style="font-size:0.78rem; color:var(--ink-muted);">Record or generate 1 single voice file using the script below — FFmpeg syncs your images automatically.</div>
+              <strong>Narration Script, Voiceover &amp; BGM</strong>
+              <div style="font-size:0.78rem; color:var(--ink-muted);">Record 1 full voice file reading the script below — FFmpeg syncs your images to pauses automatically.</div>
             </div>
-            <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.narration_text || cfg.caption_script || '')}, 'Full Narration Text')">Copy Narration</button>
+            <button type="button" class="btn btn-small" onclick="copyText(${JSON.stringify(part.narration_text || cfg.caption_script || '')}, 'Full Narration Script')">Copy Script</button>
           </div>
           <div class="story-narration-preview">${escapeHtml(part.narration_text || cfg.caption_script || '')}</div>
           <div class="story-audio-controls">
@@ -271,17 +345,18 @@ function _renderStoryPartWorkspace(part) {
               <input type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg" class="hidden" onchange="if(this.files[0]) uploadStoryMusicFile('${escapeAttr(epId)}', this.files[0]); this.value='';" />
             </label>
           </div>
-          ${part.full_voice_url ? `<audio controls src="${escapeAttr(resolveAssetUrl(part.full_voice_url))}?t=${Date.now()}" style="width:100%; height:34px; margin-top:4px;"></audio>` : ''}
+          ${part.full_voice_url ? `<audio controls src="${escapeAttr(resolveAssetUrl(part.full_voice_url))}?t=${Date.now()}" style="width:100%; height:34px; margin-top:2px;"></audio>` : ''}
         </div>
 
-        <!-- Step 2B: Ordered Images + Gallery -->
+        <!-- Ordered Cartoon Images & All Prompts -->
         <div class="story-subcard">
           <div class="story-subcard-head">
             <div>
-              <strong>Ordered Cartoon / Story Images (${orderedImages.length} uploaded · ${(part.scenes || []).length} planned beats)</strong>
-              <div style="font-size:0.78rem; color:var(--ink-muted);">Select multiple images in order (e.g. <code>01.png</code>..<code>10.png</code> or <code>${escapeHtml(epId)}_s1_img.png</code>).</div>
+              <strong>Ordered Cartoon Images (${orderedImages.length} / ${plannedCount} beats)</strong>
+              <div style="font-size:0.78rem; color:var(--ink-muted);">Use Copy All Prompts to generate images fast, then drop them here in order.</div>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-small" onclick="copyAllPartPrompts('${escapeAttr(epId)}')">Copy All Prompts</button>
               <label class="btn btn-primary btn-small" style="cursor:pointer;">
                 Upload Ordered Images
                 <input type="file" multiple accept="image/*" class="hidden" onchange="if(this.files.length) uploadStoryImageBatch('${escapeAttr(epId)}', this.files, false); this.value='';" />
@@ -295,20 +370,20 @@ function _renderStoryPartWorkspace(part) {
             </div>
           </div>
           <div class="story-thumb-gallery">${galleryHtml}</div>
-          <details style="margin-top:8px;">
-            <summary style="cursor:pointer; font-size:0.84rem; font-weight:700; color:var(--pine);">Show All ${(part.scenes || []).length} Beat Image Prompts &amp; Voice Lines</summary>
+          <details style="margin-top:4px;">
+            <summary style="cursor:pointer; font-size:0.84rem; font-weight:700; color:var(--pine);">View / Copy Individual Beat Prompts (${plannedCount})</summary>
             <div class="story-beats-list">${scenesHtml}</div>
           </details>
         </div>
       </div>
 
-      <!-- Right Column: Transitions, Captions, Build & Preview -->
+      <!-- Right Column: Style, Captions & Render -->
       <div class="story-col-side">
         <div class="story-subcard">
-          <strong>Transitions, Motion &amp; Viral Captions</strong>
+          <strong>Transitions, Motion &amp; Captions</strong>
 
           <div class="field">
-            <label for="st-cfg-trans-${escapeAttr(epId)}">Image Transition Style (xfade)</label>
+            <label for="st-cfg-trans-${escapeAttr(epId)}">Image Transition Style</label>
             <select id="st-cfg-trans-${escapeAttr(epId)}" onchange="saveStoryField('${escapeAttr(epId)}', { transition_style: this.value })">
               <option value="dynamic" ${cfg.transition_style === 'dynamic' ? 'selected' : ''}>Dynamic Mix (Slide + Zoom + Wipe + Flash)</option>
               <option value="slide" ${cfg.transition_style === 'slide' ? 'selected' : ''}>Smooth Whip Slide</option>
@@ -328,32 +403,32 @@ function _renderStoryPartWorkspace(part) {
             </select>
           </div>
 
-          <div class="mob-stack-grid" style="display:grid; grid-template-columns:1.2fr 0.8fr; gap:8px;">
+          <div class="mob-stack-grid" style="display:grid; grid-template-columns:1.25fr 0.75fr; gap:8px;">
             <div class="field">
               <label for="st-cfg-timing-${escapeAttr(epId)}">Slide Timing</label>
               <select id="st-cfg-timing-${escapeAttr(epId)}" onchange="saveStoryField('${escapeAttr(epId)}', { timing_mode: this.value })">
-                <option value="auto_voice" ${cfg.timing_mode === 'auto_voice' ? 'selected' : ''}>Auto-Sync to Voice Pauses</option>
-                <option value="equal" ${cfg.timing_mode === 'equal' ? 'selected' : ''}>Equal Timing</option>
+                <option value="auto_voice" ${cfg.timing_mode === 'auto_voice' ? 'selected' : ''}>Auto-Sync to Voice</option>
+                <option value="equal" ${cfg.timing_mode === 'equal' ? 'selected' : ''}>Equal Split</option>
               </select>
             </div>
             <div class="field">
-              <label for="st-cfg-sec-${escapeAttr(epId)}">Sec (no voice)</label>
+              <label for="st-cfg-sec-${escapeAttr(epId)}">Sec / Slide</label>
               <input type="number" step="0.2" min="1.4" max="8" id="st-cfg-sec-${escapeAttr(epId)}" value="${escapeAttr(cfg.slide_seconds ?? 2.6)}" onchange="saveStoryField('${escapeAttr(epId)}', { slide_seconds: Number(this.value || 2.6) })" />
             </div>
           </div>
 
           <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:700; cursor:pointer;">
             <input type="checkbox" ${cfg.captions_enabled !== false ? 'checked' : ''} onchange="saveStoryField('${escapeAttr(epId)}', { captions_enabled: this.checked })" />
-            Burn Synced 2–4 Word Viral Captions
+            Burn Synced 2–4 Word Captions
           </label>
 
           <div class="field">
-            <label for="st-cfg-captext-${escapeAttr(epId)}">Caption Text (Auto-filled from Script — editable)</label>
+            <label for="st-cfg-captext-${escapeAttr(epId)}">Caption Text (Editable)</label>
             <textarea id="st-cfg-captext-${escapeAttr(epId)}" rows="4" onchange="saveStoryField('${escapeAttr(epId)}', { caption_script: this.value })">${escapeHtml(cfg.caption_script || '')}</textarea>
           </div>
 
           <div class="field">
-            <label for="st-cfg-endcard-${escapeAttr(epId)}">Cliffhanger End Card Banner (last 1.25s, optional)</label>
+            <label for="st-cfg-endcard-${escapeAttr(epId)}">Cliffhanger End Banner (last 1.25s)</label>
             <input type="text" id="st-cfg-endcard-${escapeAttr(epId)}" placeholder="e.g. WATCH PART 2 →" value="${escapeAttr(cfg.end_card_text || '')}" onchange="saveStoryField('${escapeAttr(epId)}', { end_card_text: this.value })" />
           </div>
 
@@ -368,7 +443,9 @@ function _renderStoryPartWorkspace(part) {
 
           ${outRel ? `
             <div class="story-video-done">
-              <video controls playsinline preload="metadata" src="${escapeAttr(resolveAssetUrl(outRel))}?t=${encodeURIComponent(outVer)}" style="width:100%; border-radius:8px; background:#000; max-height:360px;"></video>
+              <div class="ov-spotlight-video">
+                <video controls playsinline preload="metadata" src="${escapeAttr(resolveAssetUrl(outRel))}?t=${encodeURIComponent(outVer)}"></video>
+              </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button type="button" class="btn btn-small" onclick="openEditEpisodeModal('${escapeAttr(epId)}', { tab: 'studio' })">Toolkit / Fine Edits</button>
                 <button type="button" class="btn btn-small" onclick="openAssignDateModal('${escapeAttr(epId)}')">Schedule</button>
@@ -403,6 +480,7 @@ async function submitStorySeriesPlan(event) {
     });
     _storyState.activeSeriesId = created?.id || null;
     _storyState.activeEpId = created?.parts?.[0]?.episode_id || null;
+    _storyState.plannerOpen = false;
     await refreshNavBadges();
     await renderCurrentRoute();
     showToast(`Planned ${created?.part_count || 1}-Part series for ${topic}!`);
@@ -421,10 +499,7 @@ async function selectStorySeries(seriesId) {
   const s = _storyState.seriesList.find((x) => x.id === seriesId);
   _storyState.activeEpId = s?.parts?.[0]?.episode_id || null;
   const container = document.getElementById('screen-content');
-  if (container && s) {
-    const { part } = _getActiveSeriesAndPart();
-    await renderStoryStudio(container);
-  }
+  if (container && s) await renderStoryStudio(container);
 }
 
 async function selectStoryPart(seriesId, epId) {
@@ -435,7 +510,7 @@ async function selectStoryPart(seriesId, epId) {
 }
 
 async function removeStorySeries(seriesId) {
-  if (!confirm('Remove this series card from Story Studio? (Episodes stay in My Videos unless deleted there.)')) return;
+  if (!confirm('Remove this series from Story Studio? (Episodes stay in My Videos unless deleted there.)')) return;
   try {
     await apiJson(`/api/story-studio/series/${encodeURIComponent(seriesId)}`, { method: 'DELETE' });
     _storyState.activeSeriesId = null;
