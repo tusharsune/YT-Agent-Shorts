@@ -3612,7 +3612,7 @@ async function renderEpisodeTracker(container) {
     ` : '';
 
     return `
-      <section id="queue-ep-${escapeAttr(grp.episode_id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
+      <section id="tracker-ep-${escapeAttr(ep.id)}" class="ep-group ${isComplete ? 'is-complete' : ''}">
         <button type="button" class="ep-group-head" aria-expanded="${isOpen}" data-eid="${escapeAttr(ep.id)}" onclick="toggleTrackerEpisode(this.dataset.eid)">
           <div>
             <div class="ep-title-row">
