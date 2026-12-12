@@ -1,0 +1,374 @@
+[
+  {
+    "id": "ser_1797099352",
+    "topic": "WhatsApp",
+    "category": "Tech & Apps",
+    "art_style": "comic_pop",
+    "smart_angle": "Born in Soviet surveillance and shaped by California welfare lines, Jan Koum built WhatsApp as an ideological sanctuary against ads—only to face a $19 billion test of his soul.",
+    "character_sheet": "Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, hol",
+    "part_count": 2,
+    "part_reason": "Two parts split the emotional rise of Jan's anti-surveillance vow from the heartbreaking $19 billion ideological clash that forced him to walk away.",
+    "target_duration": "60s",
+    "model_used": "gemini-4-hydrogen",
+    "created_at": "2026-12-12 23:45:53",
+    "parts": [
+      {
+        "part_number": 1,
+        "episode_id": "ep_7",
+        "title": "Rejected By Facebook, He Built WhatsApp (Part 1)",
+        "title_variants": [
+          {
+            "title": "Rejected By Facebook, He Built WhatsApp (Part 1)",
+            "score": 98,
+            "issues": [
+              [
+                "mobile",
+                "a mobile feed shows about \"Rejected By Facebook, He Built WhatsApp...\" - check the subject survives"
+              ]
+            ],
+            "good": [
+              "48 characters, inside the 60-character desktop cut",
+              "carries a concrete figure (1)",
+              "thumbnail and title carry different words"
+            ]
+          },
+          {
+            "title": "From Sweeping Floors To Building WhatsApp",
+            "score": 80,
+            "issues": [
+              [
+                "mobile",
+                "a mobile feed shows about \"From Sweeping Floors To Building...\" - check the subject survives"
+              ],
+              [
+                "no-number",
+                "no number, date or name - the most reliable single fix"
+              ]
+            ],
+            "good": [
+              "41 characters, inside the 60-character desktop cut",
+              "thumbnail and title carry different words"
+            ]
+          },
+          {
+            "title": "How One Rejection Gave The World WhatsApp",
+            "score": 80,
+            "issues": [
+              [
+                "mobile",
+                "a mobile feed shows about \"How One Rejection Gave The World...\" - check the subject survives"
+              ],
+              [
+                "no-number",
+                "no number, date or name - the most reliable single fix"
+              ]
+            ],
+            "good": [
+              "41 characters, inside the 60-character desktop cut",
+              "thumbnail and title carry different words"
+            ]
+          }
+        ],
+        "thumbnail_text": "NO ADS EVER",
+        "thumbnail_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive character face, high-contrast emerald green and crimson color pops. Close-up of Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook. He defiantly holds up a glowing emerald speech bubble while dark surveillance eyes and neon billboard traps loom in the deep shadows behind him.",
+        "thumbnail_filename": "ep_7_thumb.png",
+        "cliffhanger": "Facebook laid nineteen billion dollars on his desk—testing if his promise had a price.",
+        "end_card_text": "WATCH PART 2 ->",
+        "description": "Before WhatsApp connected billions, it began as a frightened boy's promise against surveillance.\nWould you sell your deepest principle? Watch Part 2 to see what happened next! #Shorts #Storytime #WhatsApp #TechStory",
+        "tags": [
+          "Shorts",
+          "Storytime",
+          "WhatsApp",
+          "TechStory",
+          "Jan Koum",
+          "App History",
+          "Startup Story",
+          "Silicon Valley",
+          "Privacy",
+          "Entrepreneurship",
+          "Zack D Films Style",
+          "Documentary Shorts",
+          "How Apps Were Built",
+          "True Story",
+          "Tech History",
+          "Inspiring Stories",
+          "WhatsApp story",
+          "how WhatsApp was built"
+        ],
+        "pinned_comment": "If a giant offered you $19B to change the core soul of your creation, would you sign? Part 2 reveals what Jan did at a welfare office.",
+        "narration_text": "Growing up in Soviet Ukraine, young Jan learned even phone calls weren't safe. Fleeing to America saved his family, yet Jan swept grocery floors just to survive. With empty pockets, he stood in long food lines, silently dreaming of something better. Years later, he applied to Facebook—and walked away holding a cold rejection. Instead of giving up, Jan saw how costly and broken staying connected had become. Big tech chased noisy ads, while Jan dreamed of one pure, private message. He taped one bold promise to his desk: no ads, no games, no gimmicks. While giants chased hype, just fifty quiet engineers poured their hearts into WhatsApp. Without a single ad, half a billion people trusted that little green icon daily. Then came life's quiet twist: the company that rejected him came knocking. Facebook laid nineteen billion dollars on his desk—testing if his promise had a price.",
+        "hook_score": 36,
+        "hook_band": "WEAK",
+        "hook_weakest_tip": "STAKES: Name what it costs them to keep doing it the old way.",
+        "title_score": 98,
+        "title_issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"Rejected By Facebook, He Built WhatsApp...\" - check the subject survives"
+          ]
+        ],
+        "scenes": [
+          {
+            "scene_number": 1,
+            "title": "Hook Beat",
+            "voice_line": "Growing up in Soviet Ukraine, young Jan learned even phone calls weren't safe.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast color pops. A shadowed 1980s Soviet apartment where young Jan watches a rotary telephone glowing cold blue, subtle ghostly listening waves radiating from the wall, with Jan Koum as an older rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook standing in the foreground shadow., featuring Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, hol",
+            "expected_filename": "ep_7_s1_img.png"
+          },
+          {
+            "scene_number": 2,
+            "title": "Hardship In America",
+            "voice_line": "Fleeing to America saved his family, yet Jan swept grocery floors just to survive.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive character face, high-contrast amber streetlamp glow. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, sweeping a dimly lit grocery store floor at night under harsh rain-streaked windows.",
+            "expected_filename": "ep_7_s2_img.png"
+          },
+          {
+            "scene_number": 3,
+            "title": "The Welfare Line",
+            "voice_line": "With empty pockets, he stood in long food lines, silently dreaming of something better.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive faces, high-contrast desaturated grays with a warm golden light pop on the character. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, waiting patiently in a long solemn line outside a weathered Mountain View social services building.",
+            "expected_filename": "ep_7_s3_img.png"
+          },
+          {
+            "scene_number": 4,
+            "title": "Facebook Rejection",
+            "voice_line": "Years later, he applied to Facebook—and walked away holding a cold rejection.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast electric blue and stark white light. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, standing outside sleek glass tech gates clutching a stamped rejection paper in crimson ink.",
+            "expected_filename": "ep_7_s4_img.png"
+          },
+          {
+            "scene_number": 5,
+            "title": "The Broken Connection",
+            "voice_line": "Instead of giving up, Jan saw how costly and broken staying connected had become.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive character face, high-contrast glowing screen reflections. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, staring intently at a tangled web of expensive international phone bills and dropped signals on a wooden table.",
+            "expected_filename": "ep_7_s5_img.png"
+          },
+          {
+            "scene_number": 6,
+            "title": "The Pure Whisper",
+            "voice_line": "Big tech chased noisy ads, while Jan dreamed of one pure, private message.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast neon billboard reds clashing with one serene emerald light. Towering dark skyscrapers plastered with noisy ad pop-ups loom behind Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, shielding a glowing emerald green chat icon in his palms.",
+            "expected_filename": "ep_7_s6_img.png"
+          },
+          {
+            "scene_number": 7,
+            "title": "The Desk Vow",
+            "voice_line": "He taped one bold promise to his desk: no ads, no games, no gimmicks.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast warm desk lamp light and emerald code glow. Close-up of Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, taping a crisp yellow handwritten manifesto note onto the edge of a glowing computer monitor.",
+            "expected_filename": "ep_7_s7_img.png"
+          },
+          {
+            "scene_number": 8,
+            "title": "Quiet Craftsmanship",
+            "voice_line": "While giants chased hype, just fifty quiet engineers poured their hearts into WhatsApp.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast emerald green and slate gray palette. Inside a modest, cozy late-night office, Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, leans calmly over clean glowing code beside a small focused team.",
+            "expected_filename": "ep_7_s8_img.png"
+          },
+          {
+            "scene_number": 9,
+            "title": "Half A Billion Souls",
+            "voice_line": "Without a single ad, half a billion people trusted that little green icon daily.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive faces, high-contrast emerald green arcs across a dark night globe. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, watching thousands of luminous green message threads weave warmly across continents.",
+            "expected_filename": "ep_7_s9_img.png"
+          },
+          {
+            "scene_number": 10,
+            "title": "The Knock",
+            "voice_line": "Then came life's quiet twist: the company that rejected him came knocking.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast cold blue doorway light. A colossal shadowy silhouette of a tech titan casts a long angular shadow into a quiet office where Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, looks up with guarded curiosity.",
+            "expected_filename": "ep_7_s10_img.png"
+          },
+          {
+            "scene_number": 11,
+            "title": "The Cliffhanger",
+            "voice_line": "Facebook laid nineteen billion dollars on his desk—testing if his promise had a price.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive tense face, high-contrast gold check glow versus emerald green. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, staring down at a glowing $19B contract resting across his handwritten desk vow.",
+            "expected_filename": "ep_7_s11_img.png"
+          }
+        ]
+      },
+      {
+        "part_number": 2,
+        "episode_id": "ep_8",
+        "title": "He Signed The Deal Where He Once Begged For Food",
+        "title_variants": [
+          {
+            "title": "He Signed The Deal Where He Once Begged For Food",
+            "score": 80,
+            "issues": [
+              [
+                "mobile",
+                "a mobile feed shows about \"He Signed The Deal Where He Once Begged...\" - check the subject survives"
+              ],
+              [
+                "no-number",
+                "no number, date or name - the most reliable single fix"
+              ]
+            ],
+            "good": [
+              "48 characters, inside the 60-character desktop cut",
+              "thumbnail and title carry different words"
+            ]
+          },
+          {
+            "title": "Why WhatsApp's Founder Abandoned His Own Fortune",
+            "score": 80,
+            "issues": [
+              [
+                "mobile",
+                "a mobile feed shows about \"Why WhatsApp's Founder Abandoned His...\" - check the subject survives"
+              ],
+              [
+                "no-number",
+                "no number, date or name - the most reliable single fix"
+              ]
+            ],
+            "good": [
+              "48 characters, inside the 60-character desktop cut",
+              "thumbnail and title carry different words"
+            ]
+          },
+          {
+            "title": "The Heartbreaking Price Of Selling A Pure Idea",
+            "score": 80,
+            "issues": [
+              [
+                "mobile",
+                "a mobile feed shows about \"The Heartbreaking Price Of Selling A...\" - check the subject survives"
+              ],
+              [
+                "no-number",
+                "no number, date or name - the most reliable single fix"
+              ]
+            ],
+            "good": [
+              "46 characters, inside the 60-character desktop cut",
+              "thumbnail and title carry different words"
+            ]
+          }
+        ],
+        "thumbnail_text": "19 BILLION TRAP",
+        "thumbnail_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive conflicted face, high-contrast gold and emerald neon pops. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, walks away into cool night rain as a towering golden tech palace cracks behind him.",
+        "thumbnail_filename": "ep_8_thumb.png",
+        "cliffhanger": "Every quiet message you send still echoes his fiercely guarded vow.",
+        "end_card_text": "",
+        "description": "Jan Koum signed WhatsApp's historic $19B deal outside the exact welfare office where he once waited for food.\nYet wealth could not quiet his conscience when privacy began to crack. #Shorts #Storytime #WhatsApp #TechStory",
+        "tags": [
+          "Shorts",
+          "Storytime",
+          "WhatsApp",
+          "TechStory",
+          "Jan Koum",
+          "Facebook Acquisition",
+          "Privacy Matters",
+          "Startup Exit",
+          "Tech Drama",
+          "True Story",
+          "Silicon Valley Secrets",
+          "App History",
+          "Moral Choice",
+          "Zack D Films Style",
+          "Reflective Storytelling",
+          "Digital Privacy",
+          "WhatsApp story",
+          "how WhatsApp was built"
+        ],
+        "pinned_comment": "He walked away from nearly a billion dollars just to protect his principles. Would you have stayed or walked out?",
+        "narration_text": "Where do you sign a historic deal? Outside a welfare office. Jan returned to the exact doorway where he once awaited food. He inked the contract only after Facebook swore eternal user privacy. For one golden season, the green app stayed untouched and sacred. Slowly, closed-door meetings began demanding profiles, data bridges, and silent monetization. Every proposed compromise felt like betraying that frightened boy in Ukraine. Jan sat alone in glass rooms, watching his quiet sanctuary fracture. One morning, he realized fortune feels hollow when conscience grows loud. He walked away, leaving nearly a billion unvested dollars on tables. Empires shift and apps evolve, yet certain principles refuse all buyers. Every quiet message you send still echoes his fiercely guarded vow.",
+        "hook_score": 40,
+        "hook_band": "WEAK",
+        "hook_weakest_tip": "STAKES: Name what it costs them to keep doing it the old way.",
+        "title_score": 80,
+        "title_issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"He Signed The Deal Where He Once Begged...\" - check the subject survives"
+          ],
+          [
+            "no-number",
+            "no number, date or name - the most reliable single fix"
+          ]
+        ],
+        "scenes": [
+          {
+            "scene_number": 1,
+            "title": "Hook Beat",
+            "voice_line": "Where do you sign a historic deal? Outside a welfare office.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast twilight blue and warm doorway light. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, standing firmly beside a worn concrete social services door holding a sleek fountain pen.",
+            "expected_filename": "ep_8_s1_img.png"
+          },
+          {
+            "scene_number": 2,
+            "title": "Full Circle",
+            "voice_line": "Jan returned to the exact doorway where he once awaited food.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive emotional face, high-contrast warm sepia memory fading into crisp night blue. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, looking tenderly at the ghosted silhouette of his younger self standing on the same steps.",
+            "expected_filename": "ep_8_s2_img.png"
+          },
+          {
+            "scene_number": 3,
+            "title": "The Sacred Ink",
+            "voice_line": "He inked the contract only after Facebook swore eternal user privacy.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast emerald ink and stark white contract paper. Close-up of Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, signing heavy parchment while a shadowy executive shakes his hand.",
+            "expected_filename": "ep_8_s3_img.png"
+          },
+          {
+            "scene_number": 4,
+            "title": "The Golden Season",
+            "voice_line": "For one golden season, the green app stayed untouched and sacred.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast warm golden light and serene emerald glow. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, smiling faintly as an unblemished green lock floats peacefully above millions of homes.",
+            "expected_filename": "ep_8_s4_img.png"
+          },
+          {
+            "scene_number": 5,
+            "title": "Whispered Demands",
+            "voice_line": "Slowly, closed-door meetings began demanding profiles, data bridges, and silent monetization.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast sterile boardroom blue and crimson data graphs. Inside a stark glass meeting room, faceless suits project sprawling user-tracking webs onto the wall across from Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook.",
+            "expected_filename": "ep_8_s5_img.png"
+          },
+          {
+            "scene_number": 6,
+            "title": "Echoes Of Ukraine",
+            "voice_line": "Every proposed compromise felt like betraying that frightened boy in Ukraine.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive pained face, high-contrast cold steel and crimson warning light. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, staring into a dark glass reflection showing the Soviet phone from his childhood.",
+            "expected_filename": "ep_8_s6_img.png"
+          },
+          {
+            "scene_number": 7,
+            "title": "Fracturing Sanctuary",
+            "voice_line": "Jan sat alone in glass rooms, watching his quiet sanctuary fracture.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast emerald glass shattering into sharp glowing shards. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, seated alone at a massive empty conference table as fine cracks split an emerald emblem.",
+            "expected_filename": "ep_8_s7_img.png"
+          },
+          {
+            "scene_number": 8,
+            "title": "Loud Conscience",
+            "voice_line": "One morning, he realized fortune feels hollow when conscience grows loud.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, expressive resolute face, high-contrast pale dawn light cutting through dark curtains. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, setting his gleaming corporate keycard softly onto an empty desk.",
+            "expected_filename": "ep_8_s8_img.png"
+          },
+          {
+            "scene_number": 9,
+            "title": "Walking Away",
+            "voice_line": "He walked away, leaving nearly a billion unvested dollars on tables.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast golden stacks fading behind cool indigo night air. Viewed from slightly behind, Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, steps calmly through revolving glass doors away from towering gold-lit offices.",
+            "expected_filename": "ep_8_s9_img.png"
+          },
+          {
+            "scene_number": 10,
+            "title": "Unbought Principles",
+            "voice_line": "Empires shift and apps evolve, yet certain principles refuse all buyers.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast deep midnight blue and warm solitary streetlight. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, walking down a quiet tree-lined street under crisp stars with calm dignity.",
+            "expected_filename": "ep_8_s10_img.png"
+          },
+          {
+            "scene_number": 11,
+            "title": "Final Resonance",
+            "voice_line": "Every quiet message you send still echoes his fiercely guarded vow.",
+            "image_prompt": "Vertical 9:16 modern graphic comic-book illustration, dramatic shadows, high-contrast soft emerald glow illuminating a dark horizon. Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, holding a worn leather notebook, silhouetted peacefully as a single luminous emerald thread arcs across a quiet city skyline.",
+            "expected_filename": "ep_8_s11_img.png"
+          }
+        ]
+      }
+    ]
+  }
+]

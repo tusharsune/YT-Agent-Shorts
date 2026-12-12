@@ -555,8 +555,9 @@
           <div class="studio-preview-col">
             <div class="studio-preview-stage" id="studio-preview-stage">
               <video id="studio-edit-video" controls playsinline preload="metadata"></video>
-              <div id="studio-live-text-overlay" class="studio-live-overlay hidden" aria-hidden="true"></div>
-              <img id="studio-live-logo-overlay" class="studio-live-logo hidden" alt="" aria-hidden="true" />
+              <div id="studio-live-impact-fx" class="studio-live-impact-fx hidden" aria-hidden="true"></div>
+              <div id="studio-live-text-overlay" class="studio-live-overlay hidden" onpointerdown="startStudioStageDrag(event, 'overlay')" title="Drag text to position"></div>
+              <img id="studio-live-logo-overlay" class="studio-live-logo hidden" alt="Channel Logo" draggable="false" onpointerdown="startStudioStageDrag(event, 'logo')" title="Drag logo to position" />
               <div id="studio-video-loader" class="stage-loader is-pct-loader hidden">
                 <span id="studio-video-loader-spin" class="ui-spinner hidden"></span>
                 <div id="studio-video-loader-ring-wrap" class="pct-ring-wrap">
@@ -718,6 +719,43 @@
                   </div>
                 </div>
               </div>
+
+              <div class="studio-section">
+                <div class="studio-section-head">
+                  <strong>Viral Beat Impact FX (Crack &amp; Rapid Rejoin)</strong>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Sync shatter burst to beat drops</span>
+                </div>
+                <div class="studio-grid-3">
+                  <div class="field">
+                    <label for="ed-impact-style">Impact Style</label>
+                    <select id="ed-impact-style" onchange="onStudioControlPreview()">
+                      <option value="none" selected>Off</option>
+                      <option value="glass_crack">Glass Crack &amp; Snap Rejoin</option>
+                      <option value="tile_shatter">Blocks Explode &amp; Rejoin</option>
+                      <option value="slice_snap">Slice Shear &amp; Snap</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-impact-duration">Rejoin Speed</label>
+                    <select id="ed-impact-duration" onchange="onStudioControlPreview()">
+                      <option value="0.35">0.35s Fast Snap</option>
+                      <option value="0.55" selected>0.55s Punchy (Rec.)</option>
+                      <option value="0.85">0.85s Dramatic Burst</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ed-impact-intensity">Power (<span id="ed-impact-intensity-val">100%</span>)</label>
+                    <input type="range" id="ed-impact-intensity" min="0.4" max="1.5" step="0.1" value="1.0" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <button type="button" class="btn btn-primary btn-small" onclick="markStudioImpactBeatFromVideo()">+ Mark Beat (Playhead)</button>
+                  <button type="button" class="btn btn-small" onclick="addStudioImpactBeat(0.5)">+ Add 0.5s</button>
+                  <button type="button" class="btn btn-small" onclick="triggerLiveImpactFxBurst(true)">Test FX</button>
+                  <button type="button" class="link-btn danger" style="font-size:0.74rem;" onclick="clearStudioImpactBeats()">Clear All</button>
+                </div>
+                <div id="studio-impact-beats-list" class="studio-beats-chips"></div>
+              </div>
             </div>
 
             <!-- Subpane B: Look Grading & On-Video Text Overlay -->
@@ -765,7 +803,7 @@
               <div class="studio-section">
                 <div class="studio-section-head">
                   <strong>On-Video Text / Hook Banner</strong>
-                  <span style="font-size:0.75rem; color:var(--ink-muted);">Burn headline onto video</span>
+                  <span style="font-size:0.75rem; color:var(--ink-muted);">Drag directly on video preview or fine-tune X/Y</span>
                 </div>
                 <div class="field">
                   <label for="ed-overlay-text">Text Overlay (blank = no text)</label>
@@ -773,11 +811,14 @@
                 </div>
                 <div class="studio-grid-3">
                   <div class="field">
-                    <label for="ed-overlay-pos">Position</label>
-                    <select id="ed-overlay-pos" onchange="onStudioControlPreview()">
-                      <option value="top" selected>Top</option>
-                      <option value="center">Center</option>
-                      <option value="bottom">Bottom</option>
+                    <label for="ed-overlay-pos">Position Preset</label>
+                    <select id="ed-overlay-pos" onchange="onStudioOverlayPresetChange()">
+                      <option value="top" selected>Top (14%)</option>
+                      <option value="upper">Upper Third (26%)</option>
+                      <option value="center">Center (50%)</option>
+                      <option value="lower">Lower Safe (68%)</option>
+                      <option value="bottom">Bottom (78%)</option>
+                      <option value="custom">Custom (Drag)</option>
                     </select>
                   </div>
                   <div class="field">
@@ -791,6 +832,16 @@
                   <div class="field">
                     <label for="ed-overlay-size">Text Size (<span id="ed-overlay-size-val">58</span>px)</label>
                     <input type="range" id="ed-overlay-size" min="32" max="96" step="2" value="58" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+                <div class="studio-grid-2">
+                  <div class="field">
+                    <label for="ed-overlay-x">Text X (<span id="ed-overlay-x-val">50%</span>)</label>
+                    <input type="range" id="ed-overlay-x" min="8" max="92" step="1" value="50" oninput="onStudioOverlayCoordInput()" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-overlay-y">Text Y (<span id="ed-overlay-y-val">14%</span>)</label>
+                    <input type="range" id="ed-overlay-y" min="6" max="92" step="1" value="14" oninput="onStudioOverlayCoordInput()" />
                   </div>
                 </div>
                 <div class="studio-grid-2">
@@ -818,17 +869,18 @@
                   </div>
                 </div>
                 <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; cursor:pointer;">
-                  <input type="checkbox" id="ed-logo-enabled" onchange="onStudioControlPreview()" /> Show Channel Logo on This Video
+                  <input type="checkbox" id="ed-logo-enabled" onchange="onStudioControlPreview()" /> Show Channel Logo on This Video (drag logo on preview)
                 </label>
                 <div class="studio-grid-3">
                   <div class="field">
-                    <label for="ed-logo-pos">Position</label>
-                    <select id="ed-logo-pos" onchange="onStudioControlPreview()">
+                    <label for="ed-logo-pos">Position Preset</label>
+                    <select id="ed-logo-pos" onchange="onStudioLogoPresetChange()">
                       <option value="top-right" selected>Top Right</option>
                       <option value="top-left">Top Left</option>
                       <option value="bottom-right">Bottom Right</option>
                       <option value="bottom-left">Bottom Left</option>
                       <option value="center">Center</option>
+                      <option value="custom">Custom (Drag)</option>
                     </select>
                   </div>
                   <div class="field">
@@ -838,6 +890,16 @@
                   <div class="field">
                     <label for="ed-logo-opacity">Opacity (<span id="ed-logo-opacity-val">88%</span>)</label>
                     <input type="range" id="ed-logo-opacity" min="0.15" max="1.0" step="0.05" value="0.88" oninput="onStudioControlPreview()" />
+                  </div>
+                </div>
+                <div class="studio-grid-2">
+                  <div class="field">
+                    <label for="ed-logo-x">Logo X (<span id="ed-logo-x-val">86%</span>)</label>
+                    <input type="range" id="ed-logo-x" min="5" max="95" step="1" value="86" oninput="onStudioLogoCoordInput()" />
+                  </div>
+                  <div class="field">
+                    <label for="ed-logo-y">Logo Y (<span id="ed-logo-y-val">10%</span>)</label>
+                    <input type="range" id="ed-logo-y" min="5" max="95" step="1" value="10" oninput="onStudioLogoCoordInput()" />
                   </div>
                 </div>
               </div>
@@ -921,6 +983,23 @@
                     <input type="number" id="ed-music-fade" min="0" max="4" step="0.2" value="1.2" />
                   </div>
                 </div>
+              </div>
+
+              <div class="studio-section" id="studio-audio-cues-section">
+                <div class="studio-section-head">
+                  <div>
+                    <strong>Timed Voice &amp; BG Music Cues (Full Video)</strong>
+                    <div style="font-size:0.74rem; color:var(--ink-muted);">Drop voice &amp; boost music at outro or any timestamp</div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-small" onclick="addStudioAudioCue()">+ Add Rule</button>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <span style="font-size:0.74rem; color:var(--ink-muted);">Presets:</span>
+                  <button type="button" class="cal-preset-btn" onclick="applyStudioAudioCuePreset('outro_drop')">Outro Beat Drop (Last 4s)</button>
+                  <button type="button" class="cal-preset-btn" onclick="applyStudioAudioCuePreset('outro_music')">Outro Music Takeover (Last 3s)</button>
+                  <button type="button" class="cal-preset-btn" onclick="applyStudioAudioCuePreset('intro_swell')">Intro Swell (0–1.5s)</button>
+                </div>
+                <div id="studio-audio-cues-list" class="studio-cues-list"></div>
               </div>
             </div>
           </div>
@@ -1105,6 +1184,21 @@
           <label for="yt-up-tags">Tags (comma-separated)</label>
           <input type="text" id="yt-up-tags" placeholder="Shorts, Storytelling, Viral" />
         </div>
+        <div id="yt-up-pinned-wrap" class="field hidden">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <label for="yt-up-pinned">Suggested Pinned Comment (Copy &amp; pin on YouTube)</label>
+            <button type="button" class="link-btn" style="font-size:0.78rem;" onclick="copyText(document.getElementById('yt-up-pinned')?.value || '', 'Pinned Comment')">Copy</button>
+          </div>
+          <input type="text" id="yt-up-pinned" readonly style="background:var(--paper-2);" />
+        </div>
+        <div id="yt-up-thumb-wrap" class="yt-thumb-preview-card hidden">
+          <img id="yt-up-thumb-img" src="" alt="YouTube Thumbnail Preview" />
+          <div style="min-width:0; flex:1;">
+            <strong style="font-size:0.82rem; color:var(--pine); display:block;">Auto Thumbnail Attached</strong>
+            <span id="yt-up-thumb-name" style="font-size:0.75rem; color:var(--ink-muted); font-family:var(--font-mono); word-break:break-all;"></span>
+            <span style="font-size:0.73rem; color:var(--teal); font-weight:600; display:block; margin-top:2px;">Uploaded automatically alongside Title, Description &amp; Tags.</span>
+          </div>
+        </div>
         <div class="field">
           <label for="yt-up-privacy">Visibility / Publish Mode</label>
           <select id="yt-up-privacy" onchange="onYtPrivacyChange()">
@@ -1132,7 +1226,7 @@
     </div>
   </div>
 
-  <script src="/static/js/app.js?v=20261211_1"></script>
-  <script src="/static/js/story_studio.js?v=20261211_1"></script>
+  <script src="/static/js/app.js?v=20261212_1"></script>
+  <script src="/static/js/story_studio.js?v=20261212_1"></script>
 </body>
 </html>

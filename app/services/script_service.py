@@ -472,7 +472,7 @@ def generate_script_with_gemini(
 {source_md or f"(Empty draft — build {plan['scene_count']} scenes matching {dur_str} from topic & angle above.)"}
 
 [QUALITY RULES — CRITICAL]
-1. NEVER use vague placeholders. Inside every [ON SCREEN: ...], describe the exact camera shot: subject, setting, lighting, facial expression, and motion.
+1. NEVER use boring eye-level clichés (BANNED: "person sitting at desk looking at screen", generic medium shots, or two consecutive scenes with the same framing). Inside EVERY [ON SCREEN: ...], pair an arresting, unexpected VISUAL METAPHOR with a distinct camera lens/angle that changes every scene (e.g., 16mm fisheye Dutch-tilt POV -> 90° bird's-eye overhead diorama -> over-the-shoulder shadow framing -> 14mm worm's-eye hero low-angle -> extreme macro texture detail -> backlit silhouette / split contrast) plus bold dual-tone lighting & motion. Make ## Hook's visual a high-CTR scroll-stopper with clean breathing space near the upper third for a cover thumbnail.
 2. Generate ALL {plan['scene_count']} scenes cleanly (## Hook + Scene 1 through Scene {plan['scene_count'] - 1}) so the spoken runtime naturally fits ~{plan['seconds']} seconds.
 3. Make the ## Hook spoken Voice line strong (target 72+): speak directly to the viewer ("you"/"your") in the first 6 words, use a specific detail or contrast, raise clear stakes, keep it 9–20 words, and NEVER spoil the ending early.
 4. No banned cliches, no boring filler, no subscribe pitches.
@@ -567,6 +567,7 @@ def ai_refine_episode_with_gemini(
     full_prompt = f"""You are a helpful YouTube Video & Shorts Script/Prompt Assistant for this project.
 Answer the creator's question clearly in simple everyday English.
 If the creator asks to add, edit, expand, or fix scenes, visuals ([ON SCREEN: ...]), dialogue (Voice:), duration, or SEO reach tags (`Tags:`), provide the FULL updated Markdown script (including an improved `Tags:` line with 15–20 high-reach YouTube tags) as well.
+When writing or upgrading visuals ([ON SCREEN: ...]), NEVER repeat the same boring eye-level shot: invent fresh, scroll-stopping visual metaphors and rotate bold camera angles every scene (16mm fisheye POV, 90° overhead bird's-eye, worm's-eye low angle, over-the-shoulder silhouette, extreme macro cutaway, 50/50 split contrast) with striking dual-tone lighting.
 
 [EPISODE DETAILS]
 - Episode: {episode_id} — {meta.get('title', episode_id)}

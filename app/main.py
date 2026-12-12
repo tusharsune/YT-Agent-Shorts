@@ -220,6 +220,7 @@ def serve_index():
         raw_html = index_file.read_text(encoding="utf-8")
         css_ver = _static_asset_ver("css/app.css")
         js_ver = _static_asset_ver("js/app.js")
+        story_js_ver = _static_asset_ver("js/story_studio.js")
         raw_html = re.sub(
             r'href="/static/css/app\.css(?:\?[^"]*)?"',
             f'href="/static/css/app.css?v={css_ver}"',
@@ -228,6 +229,11 @@ def serve_index():
         raw_html = re.sub(
             r'src="/static/js/app\.js(?:\?[^"]*)?"',
             f'src="/static/js/app.js?v={js_ver}"',
+            raw_html,
+        )
+        raw_html = re.sub(
+            r'src="/static/js/story_studio\.js(?:\?[^"]*)?"',
+            f'src="/static/js/story_studio.js?v={story_js_ver}"',
             raw_html,
         )
         return HTMLResponse(
@@ -623,9 +629,25 @@ async def bulk_upload_files_endpoint(
 @app.get("/api/scripts")
 def list_scripts():
     episodes = episode_service.get_all_episodes()
+    series_list = story_studio_service._get_series_list()
+    series_map = {s.get("id"): s for s in series_list if s.get("id")}
     scripts = []
     for ep in episodes:
         s = script_service.get_script_by_episode_id(ep["id"])
+        ser_id = ep.get("story_series_id")
+        ser = series_map.get(ser_id) if ser_id else None
+        s["ep_status"] = ep.get("status") or "draft"
+        s["stage"] = ep.get("stage") or s.get("status") or "Draft"
+        s["has_video"] = bool(ep.get("output_file"))
+        s["story_series_id"] = ser_id
+        s["story_topic"] = ser.get("topic") if ser else None
+        s["part_number"] = ep.get("story_part_number")
+        s["part_count"] = (len(ser.get("parts") or []) or int(ser.get("part_count") or 1)) if ser else 1
+        s["category"] = (
+            str(ep.get("category") or "").strip()
+            or (str(ser.get("category") or "").strip() if ser else "")
+            or story_studio_service.infer_story_category(ep.get("topic") or ep.get("title") or "", ep.get("angle") or "")
+        )
         scripts.append(s)
     return scripts
 
@@ -963,6 +985,11 @@ def delete_publish_log(episode_id: str):
         episode_service.update_episode(episode_id, {"status": next_status, "stage": next_stage})
 
     return {"status": "success", "removed": len(logs) - len(new_logs)}
+
+
+@app.get("/api/episodes/{episode_id}/thumbnail")
+def get_episode_thumbnail_endpoint(episode_id: str):
+    return youtube_service.get_episode_thumbnail_meta(episode_id)
 
 # ----------------- Notifications API (SMTP Email) -----------------
 @app.get("/api/notifications/status")
@@ -1361,6 +1388,7 @@ async def youtube_upload_episode_endpoint(episode_id: str, payload: Dict[str, An
 def list_story_series_endpoint():
     return {
         "items": story_studio_service.list_story_series(),
+        "categories": list(story_studio_service.STORY_CATEGORIES),
         "styles": [
             {"key": k, "label": k.replace("_", " ").title(), "description": v}
             for k, v in story_studio_service.ALLOWED_STORY_STYLES.items()
@@ -1380,11 +1408,20 @@ async def create_story_series_endpoint(payload: Dict[str, Any]):
             str(payload.get("target_duration") or "45s"),
             forced_parts,
             str(payload.get("custom_angle") or ""),
+            str(payload.get("category") or ""),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to plan story series: {str(e)}")
+
+
+@app.put("/api/story-studio/series/{series_id}")
+def update_story_series_endpoint(series_id: str, payload: Dict[str, Any]):
+    try:
+        return story_studio_service.update_story_series_meta(series_id, payload or {})
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @app.delete("/api/story-studio/series/{series_id}")
@@ -1402,6 +1439,29 @@ def get_story_episode_config_endpoint(episode_id: str):
 @app.put("/api/story-studio/episodes/{episode_id}/config")
 def save_story_episode_config_endpoint(episode_id: str, payload: Dict[str, Any]):
     return story_studio_service.save_episode_story_config(episode_id, payload or {})
+
+
+@app.put("/api/story-studio/episodes/{episode_id}/packaging")
+def save_story_episode_packaging_endpoint(episode_id: str, payload: Dict[str, Any]):
+    try:
+        return story_studio_service.update_story_packaging(episode_id, payload or {})
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/story-studio/episodes/{episode_id}/ai-refine")
+async def ai_refine_story_part_endpoint(episode_id: str, payload: Dict[str, Any]):
+    try:
+        return await asyncio.to_thread(
+            story_studio_service.refine_story_part_with_gemini,
+            episode_id,
+            str(payload.get("instruction") or ""),
+            str(payload.get("target_scope") or "auto"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Gemini refinement failed: {str(e)}")
 
 
 @app.post("/api/story-studio/episodes/{episode_id}/images")

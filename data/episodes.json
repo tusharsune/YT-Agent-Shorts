@@ -1,1 +1,258 @@
-[]
+[
+  {
+    "id": "ep_7",
+    "episode_number": 7,
+    "title": "Rejected By Facebook, He Built WhatsApp (Part 1)",
+    "slug": "why-a-welfare-refugee-rejected-silicon-valley",
+    "topic": "WhatsApp — Born in Soviet surveillance and shaped by California welfare lines, Jan Koum built WhatsApp as an ideological sanctuary against ads—only to face a $19 billion test of his soul.",
+    "angle": "Born in Soviet surveillance and shaped by California welfare lines, Jan Koum built WhatsApp as an ideological sanctuary against ads—only to face a $19 billion test of his soul.",
+    "status": "published",
+    "stage": "Published",
+    "progress": 100,
+    "fulfilled_prompts": 11,
+    "total_prompts": 12,
+    "scheduled_date": "Unscheduled",
+    "target_day": "TBD",
+    "score": 36,
+    "target_duration": "60s",
+    "script_status": "Draft Generated",
+    "attention_required": false,
+    "blocker_note": null,
+    "youtube_url": "https://www.youtube.com/shorts/fiIZQa_OPq0",
+    "output_file": "episodes/ep_7_why-a-welfare-refugee-rejected-silicon-valley/final_render.mp4",
+    "output_version": 1797103077901,
+    "tags": [
+      "Shorts",
+      "Storytime",
+      "WhatsApp",
+      "TechStory",
+      "Jan Koum",
+      "App History",
+      "Startup Story",
+      "Silicon Valley",
+      "Privacy",
+      "Entrepreneurship",
+      "Zack D Films Style",
+      "Documentary Shorts",
+      "How Apps Were Built",
+      "True Story",
+      "Tech History",
+      "Inspiring Stories",
+      "WhatsApp story",
+      "how WhatsApp was built"
+    ],
+    "description": "Before WhatsApp connected billions, it began as a frightened boy's promise against surveillance.\nWould you sell your deepest principle? Watch Part 2 to see what happened next! #Shorts #Storytime #WhatsApp #TechStory",
+    "pinned_comment": "If a giant offered you $19B to change the core soul of your creation, would you sign? Part 2 reveals what Jan did at a welfare office.",
+    "title_variants": [
+      {
+        "title": "Rejected By Facebook, He Built WhatsApp (Part 1)",
+        "score": 98,
+        "issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"Rejected By Facebook, He Built WhatsApp...\" - check the subject survives"
+          ]
+        ],
+        "good": [
+          "48 characters, inside the 60-character desktop cut",
+          "carries a concrete figure (1)",
+          "thumbnail and title carry different words"
+        ]
+      },
+      {
+        "title": "From Sweeping Floors To Building WhatsApp",
+        "score": 80,
+        "issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"From Sweeping Floors To Building...\" - check the subject survives"
+          ],
+          [
+            "no-number",
+            "no number, date or name - the most reliable single fix"
+          ]
+        ],
+        "good": [
+          "41 characters, inside the 60-character desktop cut",
+          "thumbnail and title carry different words"
+        ]
+      },
+      {
+        "title": "How One Rejection Gave The World WhatsApp",
+        "score": 80,
+        "issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"How One Rejection Gave The World...\" - check the subject survives"
+          ],
+          [
+            "no-number",
+            "no number, date or name - the most reliable single fix"
+          ]
+        ],
+        "good": [
+          "41 characters, inside the 60-character desktop cut",
+          "thumbnail and title carry different words"
+        ]
+      }
+    ],
+    "story_series_id": "ser_1797099352",
+    "story_part_number": 1,
+    "story_character_sheet": "Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, hol",
+    "category": "Tech & Apps",
+    "music_file": "episodes/ep_7_why-a-welfare-refugee-rejected-silicon-valley/music/Aeroplane(KoshalWorld.Com).mp3",
+    "music_volume": 0.34,
+    "video_edits": {
+      "aspect_ratio": "9:16",
+      "fit_mode": "crop",
+      "rotation": 0,
+      "flip_h": false,
+      "zoom": 1.0,
+      "pan_x": 0.0,
+      "pan_y": 0.0,
+      "speed": 1.0,
+      "motion_effect": "none",
+      "trim_start": 0.0,
+      "trim_end": null,
+      "color_preset": "none",
+      "brightness": 0.0,
+      "contrast": 1.0,
+      "saturation": 1.0,
+      "vignette": false,
+      "sharpen": false,
+      "overlay_text": "",
+      "overlay_pos": "custom",
+      "overlay_x": 50.0,
+      "overlay_y": 14.0,
+      "overlay_size": 58,
+      "overlay_style": "shadow",
+      "overlay_start": 0.0,
+      "overlay_end": null,
+      "fade_in": false,
+      "fade_out": false,
+      "logo_enabled": false,
+      "logo_pos": "top-right",
+      "logo_x": 86.0,
+      "logo_y": 10.0,
+      "logo_size": 16.0,
+      "logo_opacity": 0.9,
+      "voice_volume": 1.51,
+      "voice_eq": "none",
+      "voice_effect": "none",
+      "music_start": 0.0,
+      "music_end": null,
+      "music_fade_out": 1.2,
+      "audio_cues": [],
+      "impact_style": "glass_crack",
+      "impact_beats": [],
+      "impact_duration": 0.55,
+      "impact_intensity": 1.0
+    },
+    "youtube_video_id": "fiIZQa_OPq0"
+  },
+  {
+    "id": "ep_8",
+    "episode_number": 8,
+    "title": "He Signed The Deal Where He Once Begged For Food",
+    "slug": "he-signed-the-deal-where-he-once-begged-for-food",
+    "topic": "WhatsApp — Born in Soviet surveillance and shaped by California welfare lines, Jan Koum built WhatsApp as an ideological sanctuary against ads—only to face a $19 billion test of his soul.",
+    "angle": "Born in Soviet surveillance and shaped by California welfare lines, Jan Koum built WhatsApp as an ideological sanctuary against ads—only to face a $19 billion test of his soul.",
+    "status": "media-pending",
+    "stage": "Prompts Generated",
+    "progress": 0,
+    "fulfilled_prompts": 0,
+    "total_prompts": 12,
+    "scheduled_date": "Unscheduled",
+    "target_day": "TBD",
+    "score": 40,
+    "target_duration": "60s",
+    "script_status": "Draft Generated",
+    "attention_required": false,
+    "blocker_note": null,
+    "youtube_url": null,
+    "output_file": null,
+    "output_version": null,
+    "tags": [
+      "Shorts",
+      "Storytime",
+      "WhatsApp",
+      "TechStory",
+      "Jan Koum",
+      "Facebook Acquisition",
+      "Privacy Matters",
+      "Startup Exit",
+      "Tech Drama",
+      "True Story",
+      "Silicon Valley Secrets",
+      "App History",
+      "Moral Choice",
+      "Zack D Films Style",
+      "Reflective Storytelling",
+      "Digital Privacy",
+      "WhatsApp story",
+      "how WhatsApp was built"
+    ],
+    "description": "Jan Koum signed WhatsApp's historic $19B deal outside the exact welfare office where he once waited for food.\nYet wealth could not quiet his conscience when privacy began to crack. #Shorts #Storytime #WhatsApp #TechStory",
+    "pinned_comment": "He walked away from nearly a billion dollars just to protect his principles. Would you have stayed or walked out?",
+    "title_variants": [
+      {
+        "title": "He Signed The Deal Where He Once Begged For Food",
+        "score": 80,
+        "issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"He Signed The Deal Where He Once Begged...\" - check the subject survives"
+          ],
+          [
+            "no-number",
+            "no number, date or name - the most reliable single fix"
+          ]
+        ],
+        "good": [
+          "48 characters, inside the 60-character desktop cut",
+          "thumbnail and title carry different words"
+        ]
+      },
+      {
+        "title": "Why WhatsApp's Founder Abandoned His Own Fortune",
+        "score": 80,
+        "issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"Why WhatsApp's Founder Abandoned His...\" - check the subject survives"
+          ],
+          [
+            "no-number",
+            "no number, date or name - the most reliable single fix"
+          ]
+        ],
+        "good": [
+          "48 characters, inside the 60-character desktop cut",
+          "thumbnail and title carry different words"
+        ]
+      },
+      {
+        "title": "The Heartbreaking Price Of Selling A Pure Idea",
+        "score": 80,
+        "issues": [
+          [
+            "mobile",
+            "a mobile feed shows about \"The Heartbreaking Price Of Selling A...\" - check the subject survives"
+          ],
+          [
+            "no-number",
+            "no number, date or name - the most reliable single fix"
+          ]
+        ],
+        "good": [
+          "46 characters, inside the 60-character desktop cut",
+          "thumbnail and title carry different words"
+        ]
+      }
+    ],
+    "story_series_id": "ser_1797099352",
+    "story_part_number": 2,
+    "story_character_sheet": "Jan Koum, a rugged soulful man in his 30s with short dark buzzed hair, light stubble, thoughtful hazel eyes, wearing a faded charcoal zip-up hoodie over an olive-green t-shirt, hol",
+    "category": "Tech & Apps"
+  }
+]

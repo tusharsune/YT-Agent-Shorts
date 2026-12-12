@@ -13,6 +13,31 @@ PROMPTS_FILE = DATA_DIR / "prompts.json"
 PUBLISH_LOG_FILE = DATA_DIR / "publish_log.json"
 EPISODE_COUNTER_FILE = DATA_DIR / "episode_counter.json"
 TRENDS_FILE = DATA_DIR / "trends.json"
+STORY_SERIES_FILE = DATA_DIR / "story_series.json"
+
+
+def _is_multipart_series_episode(episode_id: str, episodes: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """Return True when episode_id belongs to a multi-part series (>1 parts) whose videos should stay until deleted."""
+    if not episode_id:
+        return False
+    if STORY_SERIES_FILE.exists():
+        series_list = read_json(STORY_SERIES_FILE, [])
+        if isinstance(series_list, list):
+            for ser in series_list:
+                parts = ser.get("parts") or []
+                if any(p.get("episode_id") == episode_id for p in parts):
+                    if len(parts) > 1 or int(ser.get("part_count") or 1) > 1:
+                        return True
+                    return False
+    if isinstance(episodes, list):
+        ep = next((e for e in episodes if e.get("id") == episode_id), None)
+        if ep and ep.get("story_series_id") and STORY_SERIES_FILE.exists():
+            series_list = read_json(STORY_SERIES_FILE, [])
+            if isinstance(series_list, list):
+                ser = next((s for s in series_list if s.get("id") == ep.get("story_series_id")), None)
+                if ser:
+                    return len(ser.get("parts") or []) > 1 or int(ser.get("part_count") or 1) > 1
+    return False
 
 
 def _clean_orphan_episode_dirs(episode_id: str) -> None:
@@ -80,7 +105,18 @@ def get_all_episodes(filter_stage: Optional[str] = None) -> List[Dict[str, Any]]
         elif filter_stage == "in-assembly":
             episodes = [e for e in episodes if e.get("status") == "in-assembly"]
         elif filter_stage == "ready":
-            episodes = [e for e in episodes if e.get("status") in ("ready", "scheduled", "published")]
+            episodes = [
+                e for e in episodes
+                if e.get("status") in ("ready", "scheduled")
+                or (e.get("status") == "published" and bool(e.get("output_file")))
+            ]
+        elif filter_stage == "published":
+            episodes = [e for e in episodes if e.get("status") == "published"]
+    elif filter_stage == "all":
+        episodes = [
+            e for e in episodes
+            if not (e.get("status") == "published" and not e.get("output_file"))
+        ]
 
     return episodes
 
@@ -246,7 +282,9 @@ def sync_all_pipeline_states() -> Dict[str, Any]:
             ep["total_prompts"] = total
             ep["progress"] = progress
 
-            if total > 0 and progress == 100 and ep.get("status") not in ("scheduled", "published"):
+            if ep.get("status") == "published":
+                ep["stage"] = "Published"
+            elif total > 0 and progress == 100 and ep.get("status") != "scheduled":
                 ep["status"] = "in-assembly"
                 if ep.get("stage") in ("Concept", "Scripted", "Prompts Generated", "Media Ready", "Idea & Hook Scored"):
                     ep["stage"] = "Ready for Assembly"
@@ -286,8 +324,74 @@ def delete_episode(episode_id: str) -> bool:
 
 
 def purge_published_episode_storage(episode_id: str) -> bool:
-    """Delete local media files, scripts, prompts, and active card once published on YouTube."""
-    return delete_episode(episode_id)
+    """
+    On full YouTube publish:
+    - Always preserve scripts, prompts archive, story_series metadata, and episode entry.
+    - Multi-part series (>1 part): keep videos & media files too until manually deleted by user.
+    - 1-part episodes: remove only rendered MP4/media files while keeping script.md & metadata intact.
+    """
+    with DATA_LOCK:
+        episodes = get_all_episodes()
+        target = next((e for e in episodes if e.get("id") == episode_id), None)
+        ep_dir = _locate_episode_dir(episode_id)
+        is_multipart = _is_multipart_series_episode(episode_id, episodes)
+
+        if target:
+            target["status"] = "published"
+            target["stage"] = "Published"
+            target["progress"] = 100
+            if not is_multipart:
+                target["output_file"] = None
+                target["output_version"] = None
+                target["video_purged"] = True
+            write_json_atomic(EPISODES_FILE, episodes)
+            if ep_dir and ep_dir.exists():
+                write_json_atomic(ep_dir / "meta.json", target)
+
+        # Archive any still-pending prompts on published episodes so they don't show up as pending work
+        if PROMPTS_FILE.exists():
+            prompts = read_json(PROMPTS_FILE, [])
+            if isinstance(prompts, list):
+                p_changed = False
+                for p in prompts:
+                    if p.get("episode_id") == episode_id and p.get("status") == "pending":
+                        p["status"] = "archived"
+                        p["status_label"] = "Published"
+                        p_changed = True
+                if p_changed:
+                    write_json_atomic(PROMPTS_FILE, prompts)
+                    if ep_dir and ep_dir.exists():
+                        write_json_atomic(
+                            ep_dir / "prompts.json",
+                            [p for p in prompts if p.get("episode_id") == episode_id],
+                        )
+
+        if is_multipart:
+            return False
+
+        # 1-part episode: delete only video/audio/image media files, keep script.md & config intact
+        if ep_dir and ep_dir.exists():
+            for vid_name in ("final_render.mp4", "raw_no_music.mp4"):
+                vp = ep_dir / vid_name
+                if vp.exists():
+                    try:
+                        vp.unlink()
+                    except OSError:
+                        pass
+            music_dir = ep_dir / "music"
+            if music_dir.exists():
+                shutil.rmtree(music_dir, ignore_errors=True)
+            media_dir = ep_dir / "media"
+            if media_dir.exists():
+                for mf in media_dir.iterdir():
+                    if mf.is_file():
+                        try:
+                            mf.unlink()
+                        except OSError:
+                            pass
+                    elif mf.is_dir():
+                        shutil.rmtree(mf, ignore_errors=True)
+        return True
 
 
 def reset_workspace_data() -> Dict[str, Any]:
@@ -308,6 +412,7 @@ def reset_workspace_data() -> Dict[str, Any]:
         write_json_atomic(EPISODES_FILE, [])
         write_json_atomic(PROMPTS_FILE, [])
         write_json_atomic(PUBLISH_LOG_FILE, [])
+        write_json_atomic(STORY_SERIES_FILE, [])
         write_json_atomic(EPISODE_COUNTER_FILE, {"last_number": 0})
         write_json_atomic(
             TRENDS_FILE,

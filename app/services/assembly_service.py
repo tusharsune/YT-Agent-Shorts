@@ -2,6 +2,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -587,6 +588,23 @@ def _safe_replace_file(src: Path, dest: Path) -> None:
         raise last_err or e
 
 
+OVERLAY_POS_XY = {
+    "top": (50.0, 14.0),
+    "upper": (50.0, 26.0),
+    "center": (50.0, 50.0),
+    "lower": (50.0, 68.0),
+    "bottom": (50.0, 78.0),
+}
+
+LOGO_POS_XY = {
+    "top-right": (86.0, 10.0),
+    "top-left": (14.0, 10.0),
+    "bottom-right": (86.0, 86.0),
+    "bottom-left": (14.0, 86.0),
+    "center": (50.0, 50.0),
+}
+
+
 def _default_video_edits() -> Dict[str, Any]:
     return {
         "aspect_ratio": "9:16",
@@ -608,6 +626,8 @@ def _default_video_edits() -> Dict[str, Any]:
         "sharpen": False,
         "overlay_text": "",
         "overlay_pos": "top",
+        "overlay_x": 50.0,
+        "overlay_y": 14.0,
         "overlay_size": 58,
         "overlay_style": "shadow",
         "overlay_start": 0.0,
@@ -616,6 +636,8 @@ def _default_video_edits() -> Dict[str, Any]:
         "fade_out": False,
         "logo_enabled": False,
         "logo_pos": "top-right",
+        "logo_x": 86.0,
+        "logo_y": 10.0,
         "logo_size": 16.0,
         "logo_opacity": 0.88,
         "voice_volume": 1.0,
@@ -624,6 +646,11 @@ def _default_video_edits() -> Dict[str, Any]:
         "music_start": 0.0,
         "music_end": None,
         "music_fade_out": 1.2,
+        "audio_cues": [],
+        "impact_style": "none",
+        "impact_beats": [],
+        "impact_duration": 0.55,
+        "impact_intensity": 1.0,
     }
 
 
@@ -668,8 +695,9 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         preset = "none"
 
     ov_pos = str(raw.get("overlay_pos") or "top").strip().lower()
-    if ov_pos not in ("top", "center", "bottom"):
+    if ov_pos not in ("top", "upper", "center", "lower", "bottom", "custom"):
         ov_pos = "top"
+    ox_def, oy_def = OVERLAY_POS_XY.get(ov_pos, (50.0, 14.0))
 
     ov_style = str(raw.get("overlay_style") or "shadow").strip().lower()
     if ov_style not in ("shadow", "pill", "coral"):
@@ -689,10 +717,61 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         motion_effect = "none"
 
     logo_pos = str(raw.get("logo_pos") or "top-right").strip().lower()
-    if logo_pos not in ("top-right", "top-left", "bottom-right", "bottom-left", "center"):
+    if logo_pos not in ("top-right", "top-left", "bottom-right", "bottom-left", "center", "custom"):
         logo_pos = "top-right"
+    lx_def, ly_def = LOGO_POS_XY.get(logo_pos, (86.0, 10.0))
 
     ov_text = re.sub(r"[\r\n]+", " ", str(raw.get("overlay_text") or "")).strip()[:120]
+
+    raw_cues = raw.get("audio_cues")
+    norm_cues: List[Dict[str, Any]] = []
+    if isinstance(raw_cues, list):
+        for item in raw_cues[:12]:
+            if not isinstance(item, dict):
+                continue
+            mode = str(item.get("mode") or "range").strip().lower()
+            if mode not in ("range", "last"):
+                mode = "range"
+            c_start = round(_f(item.get("start"), 0.0, 0.0, 3600.0), 2)
+            c_end = _opt_f(item.get("end"), 0.1, 3600.0)
+            if c_end is not None and c_end <= c_start + 0.15:
+                c_end = round(c_start + 0.5, 2)
+            last_sec = round(_f(item.get("last_sec"), 4.0, 0.5, 120.0), 2)
+            norm_cues.append({
+                "mode": mode,
+                "start": c_start,
+                "end": round(c_end, 2) if c_end is not None else None,
+                "last_sec": last_sec,
+                "voice_pct": int(round(_f(item.get("voice_pct"), 20.0, 0.0, 160.0))),
+                "music_pct": int(round(_f(item.get("music_pct"), 85.0, 0.0, 100.0))),
+                "ramp": round(_f(item.get("ramp"), 0.5, 0.05, 2.5), 2),
+            })
+
+    imp_style = str(raw.get("impact_style") or "none").strip().lower()
+    if imp_style not in ("none", "glass_crack", "tile_shatter", "slice_snap"):
+        imp_style = "none"
+
+    raw_beats = raw.get("impact_beats")
+    beat_vals: List[float] = []
+    if isinstance(raw_beats, str):
+        for tok in re.split(r"[,;\s]+", raw_beats.strip()):
+            if tok:
+                try:
+                    beat_vals.append(float(tok))
+                except Exception:
+                    pass
+    elif isinstance(raw_beats, list):
+        for b in raw_beats:
+            try:
+                beat_vals.append(float(b))
+            except Exception:
+                pass
+    clean_beats: List[float] = []
+    for bv in sorted(round(max(0.0, min(600.0, x)), 2) for x in beat_vals):
+        if not clean_beats or bv - clean_beats[-1] >= 0.25:
+            clean_beats.append(bv)
+        if len(clean_beats) >= 8:
+            break
 
     return {
         "aspect_ratio": aspect,
@@ -714,6 +793,8 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "sharpen": bool(raw.get("sharpen", False)),
         "overlay_text": ov_text,
         "overlay_pos": ov_pos,
+        "overlay_x": round(_f(raw.get("overlay_x"), ox_def, 8.0, 92.0), 1),
+        "overlay_y": round(_f(raw.get("overlay_y"), oy_def, 6.0, 92.0), 1),
         "overlay_size": int(round(_f(raw.get("overlay_size"), 58.0, 32.0, 96.0))),
         "overlay_style": ov_style,
         "overlay_start": round(_f(raw.get("overlay_start"), 0.0, 0.0, 600.0), 2),
@@ -722,6 +803,8 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "fade_out": bool(raw.get("fade_out", False)),
         "logo_enabled": bool(raw.get("logo_enabled", False)),
         "logo_pos": logo_pos,
+        "logo_x": round(_f(raw.get("logo_x"), lx_def, 5.0, 95.0), 1),
+        "logo_y": round(_f(raw.get("logo_y"), ly_def, 5.0, 95.0), 1),
         "logo_size": round(_f(raw.get("logo_size"), 16.0, 8.0, 35.0), 1),
         "logo_opacity": round(_f(raw.get("logo_opacity"), 0.88, 0.15, 1.0), 2),
         "voice_volume": round(_f(raw.get("voice_volume"), 1.0, 0.0, 1.80), 2),
@@ -730,6 +813,11 @@ def _normalize_video_edits(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "music_start": round(_f(raw.get("music_start"), 0.0, 0.0, 3600.0), 2),
         "music_end": _opt_f(raw.get("music_end"), 0.3, 3600.0),
         "music_fade_out": round(_f(raw.get("music_fade_out"), 1.2, 0.0, 4.0), 2),
+        "audio_cues": norm_cues,
+        "impact_style": imp_style,
+        "impact_beats": clean_beats,
+        "impact_duration": round(_f(raw.get("impact_duration"), 0.55, 0.25, 1.2), 2),
+        "impact_intensity": round(_f(raw.get("impact_intensity"), 1.0, 0.4, 1.5), 2),
     }
 
 
@@ -994,7 +1082,20 @@ def clear_channel_logo() -> Dict[str, Any]:
     return get_channel_logo_info()
 
 
-def _logo_overlay_coords(pos: str, tw: int, th: int) -> Tuple[str, str]:
+def _logo_overlay_coords(
+    pos: str,
+    tw: int,
+    th: int,
+    lx_pct: Optional[float] = None,
+    ly_pct: Optional[float] = None,
+) -> Tuple[str, str]:
+    if lx_pct is not None and ly_pct is not None:
+        lx_r = max(0.05, min(0.95, float(lx_pct) / 100.0))
+        ly_r = max(0.05, min(0.95, float(ly_pct) / 100.0))
+        return (
+            f"'max(12,min(W-w-12,W*{lx_r:.4f}-w/2))'",
+            f"'max(12,min(H-h-12,H*{ly_r:.4f}-h/2))'",
+        )
     margin = max(24, int(round(min(tw, th) * 0.035)))
     if pos == "top-left":
         return str(margin), str(margin)
@@ -1043,7 +1144,7 @@ def replace_episode_source_video(
             if not has_audio:
                 cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
 
-            max_dim_w, max_dim_h = (720, 1280) if _is_low_mem_env() else (1920, 1920)
+            max_dim_w, max_dim_h = (864, 1536) if _is_low_mem_env() else (1600, 1600)
             vf = f"scale='min({max_dim_w},iw)':'min({max_dim_h},ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=30,setsar=1,format=yuv420p"
             cmd += [
                 "-vf", vf,
@@ -1102,15 +1203,15 @@ def _level_ratio_to_gain(ratio: float) -> float:
 def _aspect_dimensions(aspect_ratio: str) -> Tuple[int, int]:
     if _is_low_mem_env():
         return {
-            "16:9": (1280, 720),
-            "1:1": (720, 720),
-            "4:5": (720, 900),
-        }.get(aspect_ratio, (720, 1280))
+            "16:9": (1536, 864),
+            "1:1": (864, 864),
+            "4:5": (864, 1080),
+        }.get(aspect_ratio, (864, 1536))
     return {
-        "16:9": (1920, 1080),
-        "1:1": (1080, 1080),
-        "4:5": (1080, 1350),
-    }.get(aspect_ratio, (1080, 1920))
+        "16:9": (1600, 900),
+        "1:1": (900, 900),
+        "4:5": (896, 1120),
+    }.get(aspect_ratio, (900, 1600))
 
 
 def _find_drawtext_font() -> Optional[str]:
@@ -1137,6 +1238,8 @@ def _escape_drawtext_text(raw: str) -> str:
 
 
 def _has_visual_edits(edits: Dict[str, Any]) -> bool:
+    imp_style = str(edits.get("impact_style") or "none").strip().lower()
+    imp_beats = edits.get("impact_beats") or []
     return (
         str(edits.get("aspect_ratio") or "9:16") != "9:16"
         or str(edits.get("fit_mode") or "crop") != "crop"
@@ -1145,6 +1248,7 @@ def _has_visual_edits(edits: Dict[str, Any]) -> bool:
         or abs(float(edits.get("zoom", 1.0)) - 1.0) > 0.01
         or abs(float(edits.get("speed", 1.0)) - 1.0) > 0.01
         or str(edits.get("motion_effect") or "none") != "none"
+        or (imp_style != "none" and len(imp_beats) > 0)
         or float(edits.get("trim_start") or 0.0) > 0.01
         or edits.get("trim_end") is not None
         or str(edits.get("color_preset") or "none") != "none"
@@ -1168,6 +1272,393 @@ def _has_audio_edits(edits: Dict[str, Any]) -> bool:
         or float(edits.get("music_start") or 0.0) > 0.01
         or edits.get("music_end") is not None
         or abs(float(edits.get("music_fade_out", 1.2)) - 1.2) > 0.05
+        or bool(edits.get("audio_cues"))
+    )
+
+
+def _resolve_audio_cues(
+    cues: List[Dict[str, Any]],
+    total_dur: float,
+    gain_mult: float = 1.0,
+) -> Tuple[List[Tuple[float, float, float, float, bool]], List[Tuple[float, float, float, float, bool]]]:
+    """Resolve user audio cues into (voice_targets, music_targets) for [0, total_dur]."""
+    v_targets: List[Tuple[float, float, float, float, bool]] = []
+    m_targets: List[Tuple[float, float, float, float, bool]] = []
+    for cue in cues or []:
+        if not isinstance(cue, dict):
+            continue
+        mode = str(cue.get("mode") or "range").lower()
+        if mode == "last":
+            last_s = max(0.5, float(cue.get("last_sec") or 4.0))
+            s = max(0.0, total_dur - last_s)
+            e = total_dur
+            hold_end = True
+        else:
+            s = max(0.0, float(cue.get("start") or 0.0))
+            raw_e = cue.get("end")
+            e = min(total_dur, float(raw_e)) if raw_e is not None else total_dur
+            hold_end = raw_e is None or e >= total_dur - 0.04
+        if s >= total_dur - 0.05 or e <= s + 0.12:
+            continue
+        ramp = max(0.05, min(float(cue.get("ramp") or 0.5), (e - s) * 0.48))
+        vg = _level_ratio_to_gain(float(cue.get("voice_pct", 20)) / 100.0) * gain_mult
+        mg = _level_ratio_to_gain(float(cue.get("music_pct", 85)) / 100.0) * gain_mult
+        v_targets.append((s, e, vg, ramp, hold_end))
+        m_targets.append((s, e, mg, ramp, hold_end))
+    return v_targets, m_targets
+
+
+def _build_audio_envelope_expr(
+    base_gain: float,
+    targets: List[Tuple[float, float, float, float, bool]],
+) -> str:
+    """Build frame-evaluated FFmpeg volume expression blending smoothly across all cues."""
+    expr = f"{base_gain:.4f}"
+    for s, e, tg, ramp, hold_end in targets:
+        r = max(0.05, ramp)
+        w = (
+            f"min(1,(t-{s:.3f})/{r:.3f})"
+            if hold_end
+            else f"min(1,min((t-{s:.3f})/{r:.3f},({e:.3f}-t)/{r:.3f}))"
+        )
+        delta = tg - base_gain
+        inside = f"{base_gain:.4f}+({delta:.4f})*{w}"
+        expr = f"if(between(t,{s:.3f},{e:.3f}),{inside},{expr})"
+    return f"'{expr}'"
+
+
+def _render_shatter_beat_clip(
+    ffmpeg_exe: str,
+    src_video_path: Path,
+    t0: float,
+    t1: float,
+    tw: int,
+    th: int,
+    style: str,
+    intensity: float,
+    beat_idx: int,
+    work_dir: Path,
+) -> Optional[Tuple[Path, float, float]]:
+    """Extract [t0, t1] frames, apply crack/shatter + rapid rejoin via Pillow, and return (clip_path, exact_t0, exact_t1)."""
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance
+
+    win_dur = max(0.20, t1 - t0)
+    beat_dir = work_dir / f"beat_{beat_idx:02d}"
+    beat_dir.mkdir(parents=True, exist_ok=True)
+    in_pat = beat_dir / "in_%04d.png"
+    out_pat = beat_dir / "out_%04d.png"
+
+    ext_cmd = [
+        ffmpeg_exe, "-y",
+        "-ss", f"{t0:.3f}",
+        "-t", f"{win_dur:.3f}",
+        "-i", str(src_video_path),
+        "-vf", f"scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},fps=30,setsar=1",
+        str(in_pat),
+    ]
+    ext_proc = subprocess.run(ext_cmd, capture_output=True, text=True, timeout=60)
+    if ext_proc.returncode != 0:
+        return None
+
+    in_frames = sorted(beat_dir.glob("in_*.png"))
+    n_frames = len(in_frames)
+    if n_frames < 3:
+        return None
+
+    rng = random.Random(7103 + beat_idx * 97)
+    min_dim = float(min(tw, th))
+    inten = max(0.4, min(1.5, float(intensity)))
+
+    # Precompute geometry for deterministic shard trajectories across frames
+    polygons: List[Tuple[List[Tuple[float, float]], float, float, float]] = []
+    if style == "glass_crack":
+        cols, rows = 3, 5
+        cw, ch = tw / float(cols), th / float(rows)
+        verts: List[List[Tuple[float, float]]] = []
+        for r in range(rows + 1):
+            row_pts: List[Tuple[float, float]] = []
+            for c in range(cols + 1):
+                px = c * cw
+                py = r * ch
+                if 0 < c < cols:
+                    px += rng.uniform(-cw * 0.28, cw * 0.28)
+                if 0 < r < rows:
+                    py += rng.uniform(-ch * 0.28, ch * 0.28)
+                row_pts.append((px, py))
+            verts.append(row_pts)
+        for r in range(rows):
+            for c in range(cols):
+                p00 = verts[r][c]
+                p10 = verts[r][c + 1]
+                p11 = verts[r + 1][c + 1]
+                p01 = verts[r + 1][c]
+                tris = [
+                    [p00, p10, p11],
+                    [p00, p11, p01],
+                ] if ((r + c) % 2 == 0) else [
+                    [p00, p10, p01],
+                    [p10, p11, p01],
+                ]
+                for tri in tris:
+                    cx = sum(pt[0] for pt in tri) / 3.0
+                    cy = sum(pt[1] for pt in tri) / 3.0
+                    vx = cx - tw * 0.5
+                    vy = cy - th * 0.5
+                    norm = max(1.0, math.hypot(vx, vy))
+                    dx = (vx / norm) * rng.uniform(0.6, 1.35) + rng.uniform(-0.25, 0.25)
+                    dy = (vy / norm) * rng.uniform(0.6, 1.35) + rng.uniform(-0.25, 0.25)
+                    rot = rng.uniform(-14.0, 14.0)
+                    polygons.append((tri, dx, dy, rot))
+    elif style == "tile_shatter":
+        cols, rows = 4, 6
+        cw, ch = tw / float(cols), th / float(rows)
+        for r in range(rows):
+            for c in range(cols):
+                x0, y0 = c * cw, r * ch
+                x1, y1 = min(float(tw), (c + 1) * cw), min(float(th), (r + 1) * ch)
+                cx = (x0 + x1) * 0.5 - tw * 0.5
+                cy = (y0 + y1) * 0.5 - th * 0.5
+                norm = max(1.0, math.hypot(cx, cy))
+                dx = (cx / norm) * rng.uniform(0.65, 1.35)
+                dy = (cy / norm) * rng.uniform(0.65, 1.35)
+                rot = rng.uniform(-16.0, 16.0)
+                polygons.append(([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], dx, dy, rot))
+
+    # Pre-rasterize polygon alpha masks & bounding boxes once per beat
+    shard_masks: List[Tuple[Tuple[int, int, int, int], Any, float, float, float, List[Tuple[float, float]]]] = []
+    if polygons:
+        for pts, dx, dy, rot in polygons:
+            xs = [pt[0] for pt in pts]
+            ys = [pt[1] for pt in pts]
+            bx0 = max(0, int(math.floor(min(xs))) - 1)
+            by0 = max(0, int(math.floor(min(ys))) - 1)
+            bx1 = min(tw, int(math.ceil(max(xs))) + 1)
+            by1 = min(th, int(math.ceil(max(ys))) + 1)
+            if bx1 <= bx0 or by1 <= by0:
+                continue
+            m = Image.new("L", (bx1 - bx0, by1 - by0), 0)
+            md = ImageDraw.Draw(m)
+            local_pts = [(pt[0] - bx0, pt[1] - by0) for pt in pts]
+            md.polygon(local_pts, fill=255)
+            shard_masks.append(((bx0, by0, bx1, by1), m, dx, dy, rot, local_pts))
+
+    for k, src_png in enumerate(in_frames):
+        u = k / float(max(1, n_frames - 1))
+        # Rapid crack-burst (0..0.35) followed by tight magnetic snap rejoin (0.35..1.0)
+        p = (1.0 - (1.0 - u / 0.35) ** 2) if u <= 0.35 else ((1.0 - u) / 0.65) ** 2.2
+        p = max(0.0, min(1.0, p))
+
+        out_png = beat_dir / f"out_{k + 1:04d}.png"
+        with Image.open(src_png).convert("RGBA") as frame_rgba:
+            if p < 0.015:
+                frame_rgba.convert("RGB").save(out_png)
+                continue
+
+            if style == "slice_snap":
+                bands = 12
+                band_h = th / float(bands)
+                canvas = Image.new("RGBA", (tw, th), (6, 9, 14, 255))
+                max_shift = tw * 0.13 * p * inten
+                # Subtle chromatic channel split on frame during shear
+                r_ch, g_ch, b_ch, a_ch = frame_rgba.split()
+                rgb_shift = max(1, int(round(8 * p * inten)))
+                r_ch = ImageChops.offset(r_ch, rgb_shift, 0)
+                b_ch = ImageChops.offset(b_ch, -rgb_shift, 0)
+                split_rgba = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+                for bi in range(bands):
+                    y0 = int(round(bi * band_h))
+                    y1 = th if bi == bands - 1 else int(round((bi + 1) * band_h))
+                    if y1 <= y0:
+                        continue
+                    direction = -1.0 if (bi % 2 == 0) else 1.0
+                    band_mult = 0.55 + (bi % 3) * 0.25
+                    shift_x = int(round(direction * max_shift * band_mult))
+                    strip = split_rgba.crop((0, y0, tw, y1))
+                    canvas.paste(strip, (shift_x, y0), strip)
+                if p > 0.2:
+                    d_over = ImageDraw.Draw(canvas)
+                    for bi in range(1, bands):
+                        ly = int(round(bi * band_h))
+                        alpha_c = int(round(130 * p))
+                        d_over.line([(0, ly), (tw, ly)], fill=(120, 245, 255, alpha_c), width=max(1, int(round(2 * p))))
+                out_img = canvas.convert("RGB")
+            else:
+                # Deep dark dimmed ghost backdrop behind separated shards
+                dark_bg = ImageEnhance.Brightness(frame_rgba.convert("RGB")).enhance(0.24).convert("RGBA")
+                canvas = Image.alpha_composite(
+                    Image.new("RGBA", (tw, th), (5, 7, 11, 255)),
+                    dark_bg,
+                )
+                spread = min_dim * 0.055 * p * inten
+                for bbox, mask_l, dx, dy, rot_deg, local_pts in shard_masks:
+                    bx0, by0, bx1, by1 = bbox
+                    piece = frame_rgba.crop(bbox).copy()
+                    piece.putalpha(mask_l)
+                    if style == "glass_crack" and p > 0.08:
+                        pd = ImageDraw.Draw(piece)
+                        glow_alpha = int(round(190 * p))
+                        pd.line([*local_pts, local_pts[0]], fill=(215, 248, 255, glow_alpha), width=max(1, int(round(2 * inten))))
+                    ang = rot_deg * p * inten
+                    if abs(ang) > 0.4:
+                        piece = piece.rotate(ang, resample=Image.BICUBIC, expand=True)
+                    pw, ph = piece.size
+                    orig_cx = (bx0 + bx1) * 0.5 + dx * spread
+                    orig_cy = (by0 + by1) * 0.5 + dy * spread
+                    px = int(round(orig_cx - pw * 0.5))
+                    py = int(round(orig_cy - ph * 0.5))
+                    canvas.alpha_composite(piece, (px, py))
+                out_img = canvas.convert("RGB")
+
+            # Sharp impact flash on crack onset and final rejoin lock
+            flash_gain = 1.0
+            if 0.02 <= u <= 0.16:
+                flash_gain += 0.34 * inten * math.sin(((u - 0.02) / 0.14) * math.pi)
+            elif 0.85 <= u <= 0.97:
+                flash_gain += 0.24 * inten * math.sin(((u - 0.85) / 0.12) * math.pi)
+            if flash_gain > 1.01:
+                out_img = ImageEnhance.Brightness(out_img).enhance(flash_gain)
+            out_img.save(out_png)
+        try:
+            src_png.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    out_clip = beat_dir / f"beat_{beat_idx:02d}.mp4"
+    enc_cmd = [
+        ffmpeg_exe, "-y",
+        "-framerate", "30",
+        "-i", str(out_pat),
+        "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), *_ffmpeg_quality_flags("18"),
+        "-pix_fmt", "yuv420p",
+        "-r", "30",
+        str(out_clip),
+    ]
+    enc_proc = subprocess.run(enc_cmd, capture_output=True, text=True, timeout=90)
+    for fp in beat_dir.glob("out_*.png"):
+        try:
+            fp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if enc_proc.returncode != 0 or not out_clip.exists():
+        return None
+    exact_dur = n_frames / 30.0
+    return out_clip, t0, min(t0 + exact_dur, t0 + win_dur + 0.04)
+
+
+def _apply_impact_shatter_fx(
+    ffmpeg_exe: str,
+    base_video_path: Path,
+    mixed_wav_path: Path,
+    output_tmp_path: Path,
+    edits: Dict[str, Any],
+    total_dur: float,
+    tw: int,
+    th: int,
+    work_dir: Path,
+    episode_id: Optional[str],
+    progress_range: Tuple[int, int],
+) -> subprocess.CompletedProcess:
+    """Apply beat-synced crack/shatter & rejoin segments onto base_video_path cleanly with mixed audio."""
+    imp_style = str(edits.get("impact_style") or "none").lower()
+    raw_beats = [float(b) for b in (edits.get("impact_beats") or []) if 0.0 <= float(b) < max(0.2, total_dur - 0.15)]
+    win_dur = max(0.25, min(1.2, float(edits.get("impact_duration") or 0.55)))
+    intensity = float(edits.get("impact_intensity") or 1.0)
+
+    windows: List[Tuple[float, float]] = []
+    for b in sorted(raw_beats):
+        t0 = max(0.0, b)
+        if windows and t0 < windows[-1][1] + 0.04:
+            t0 = windows[-1][1] + 0.04
+        t1 = min(total_dur, t0 + win_dur)
+        if t1 - t0 >= 0.20:
+            windows.append((t0, t1))
+
+    built_beats: List[Tuple[Path, float, float]] = []
+    total_wins = max(1, len(windows))
+    p_start, p_end = progress_range
+    p_mid = p_start + max(1, int((p_end - p_start) * 0.55))
+
+    for i, (t0, t1) in enumerate(windows):
+        if episode_id:
+            pct_now = p_start + int((i / total_wins) * max(1, p_mid - p_start))
+            _set_assembly_progress(episode_id, stage=f"Rendering impact beat {i + 1}/{total_wins}...", pct=pct_now)
+        res = _render_shatter_beat_clip(
+            ffmpeg_exe=ffmpeg_exe,
+            src_video_path=base_video_path,
+            t0=t0,
+            t1=t1,
+            tw=tw,
+            th=th,
+            style=imp_style,
+            intensity=intensity,
+            beat_idx=i,
+            work_dir=work_dir,
+        )
+        if res:
+            built_beats.append(res)
+
+    if not built_beats:
+        shutil.copy2(str(base_video_path), str(output_tmp_path))
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    # Stitch kept slices of base_video_path cleanly with rendered beat segments
+    split_specs: List[Tuple[str, float, float, Optional[int]]] = []
+    cursor = 0.0
+    for idx, (clip_path, b_t0, b_t1) in enumerate(built_beats):
+        if b_t0 > cursor + 0.04:
+            split_specs.append(("keep", cursor, b_t0, None))
+        split_specs.append(("fx", b_t0, b_t1, idx))
+        cursor = b_t1
+    if cursor < total_dur - 0.04:
+        split_specs.append(("keep", cursor, total_dur, None))
+
+    keep_count = sum(1 for k, _, _, _ in split_specs if k == "keep")
+    cmd: List[str] = [ffmpeg_exe, "-y", "-i", str(base_video_path), "-i", str(mixed_wav_path)]
+    fx_input_offset = 2
+    for clip_path, _, _, _ in built_beats:
+        cmd += ["-i", str(clip_path)]
+
+    fg_parts: List[str] = []
+    if keep_count > 1:
+        keep_labels = [f"[ks{i}]" for i in range(keep_count)]
+        fg_parts.append(f"[0:v]split={keep_count}{''.join(keep_labels)}")
+    elif keep_count == 1:
+        fg_parts.append("[0:v]copy[ks0]")
+
+    concat_inputs: List[str] = []
+    keep_cursor = 0
+    for seg_idx, (kind, s0, s1, fx_idx) in enumerate(split_specs):
+        lbl = f"[seg{seg_idx}]"
+        if kind == "keep":
+            src_lbl = f"[ks{keep_cursor}]"
+            keep_cursor += 1
+            fg_parts.append(f"{src_lbl}trim=start={s0:.3f}:end={s1:.3f},setpts=PTS-STARTPTS,fps=30,setsar=1,format=yuv420p{lbl}")
+        else:
+            in_idx = fx_input_offset + int(fx_idx or 0)
+            fg_parts.append(f"[{in_idx}:v]setpts=PTS-STARTPTS,fps=30,setsar=1,format=yuv420p{lbl}")
+        concat_inputs.append(lbl)
+
+    fg_parts.append(f"{''.join(concat_inputs)}concat=n={len(concat_inputs)}:v=1:a=0,fps=30,format=yuv420p[vout]")
+
+    cmd += [
+        "-filter_complex", ";".join(fg_parts),
+        "-map", "[vout]",
+        "-map", "1:a:0",
+        "-c:v", "libx264", *_ffmpeg_encode_flags("fast"), *_ffmpeg_quality_flags("18"), "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        "-t", f"{total_dur:.3f}",
+        "-shortest",
+        "-movflags", "+faststart",
+        str(output_tmp_path),
+    ]
+    return _run_ffmpeg_with_progress(
+        cmd,
+        expected_dur=total_dur,
+        start_pct=p_mid,
+        end_pct=p_end,
+        episode_id=episode_id,
+        stage_label="Finalizing beat shatter & mix...",
+        timeout_sec=_ffmpeg_timeout_sec(),
     )
 
 
@@ -1206,9 +1697,15 @@ def _apply_edits_and_music_ffmpeg(
     speed = float(ed["speed"] or 1.0)
     effective_dur = max(0.3, trimmed_dur / speed)
 
-    has_music = bool(music_path and music_path.exists() and music_vol > 0.005)
+    audio_cues = ed.get("audio_cues") or []
+    has_cue_music = any(int(c.get("music_pct", 0)) > 0 for c in audio_cues)
+    has_music = bool(music_path and music_path.exists() and (music_vol > 0.005 or has_cue_music))
     need_visual = _has_visual_edits(ed)
     need_audio = has_music or need_visual or _has_audio_edits(ed)
+    want_impact_fx = (
+        str(ed.get("impact_style") or "none") != "none"
+        and any(0.0 <= float(b) < max(0.2, effective_dur - 0.15) for b in (ed.get("impact_beats") or []))
+    )
 
     tmp_out = output_file.with_name(f".{output_file.stem}.tmp_{int(time.time() * 1000)}{output_file.suffix}")
 
@@ -1360,7 +1857,9 @@ def _apply_edits_and_music_ffmpeg(
                 raw_fsize = int(ed.get("overlay_size") or 58)
                 fsize = max(20, int(round(raw_fsize * (tw / 1080.0))))
                 pos = ed.get("overlay_pos", "top")
-                y_expr = "h*0.10" if pos == "top" else ("(h-text_h)/2" if pos == "center" else "h*0.82-text_h")
+                ox_def, oy_def = OVERLAY_POS_XY.get(pos, (50.0, 14.0))
+                ox_ratio = max(0.08, min(0.92, float(ed.get("overlay_x", ox_def)) / 100.0))
+                oy_ratio = max(0.06, min(0.92, float(ed.get("overlay_y", oy_def)) / 100.0))
                 style = ed.get("overlay_style", "shadow")
                 dt_parts = []
                 if font_esc:
@@ -1370,8 +1869,8 @@ def _apply_edits_and_music_ffmpeg(
                     "expansion=none",
                     f"fontsize={fsize}",
                     "fontcolor=white",
-                    "x=(w-text_w)/2",
-                    f"y={y_expr}",
+                    f"x='max(16,min(w-text_w-16,w*{ox_ratio:.4f}-text_w/2))'",
+                    f"y='max(16,min(h-text_h-16,h*{oy_ratio:.4f}-text_h/2))'",
                 ]
                 if style == "pill":
                     dt_parts += ["box=1", "boxcolor=black@0.72", "boxborderw=18"]
@@ -1394,7 +1893,7 @@ def _apply_edits_and_music_ffmpeg(
                 v_post_steps.append(f"fade=t=out:st={max(0.0, effective_dur - 0.55):.2f}:d=0.55")
             v_post_steps.append("fps=30,setsar=1,format=yuv420p")
 
-        # Build base voice audio chain
+        # Build base voice audio chain (without static gain; timed/static gain applied per pass below)
         voice_vol = float(ed["voice_volume"])
         voice_gain = _level_ratio_to_gain(voice_vol)
         a0_steps: List[str] = ["aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"]
@@ -1409,31 +1908,39 @@ def _apply_edits_and_music_ffmpeg(
             a0_steps.append("highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=2.5")
         if abs(speed - 1.0) > 0.01:
             a0_steps.append(_atempo_chain(speed))
-        if abs(voice_gain - 1.0) > 0.005:
-            a0_steps.append(f"volume={voice_gain:.4f}")
-        if ed["fade_in"]:
-            a0_steps.append("afade=t=in:st=0:d=0.45")
-        if ed["fade_out"] and effective_dur > 0.7 and not effective_music:
-            a0_steps.append(f"afade=t=out:st={max(0.0, effective_dur - 0.55):.2f}:d=0.55")
 
         def _run_ffmpeg_pass(use_normalize: bool) -> subprocess.CompletedProcess:
             bgm_steps_audio_only: List[str] = []
             filter_parts: List[str] = []
+            comp = 2.0 if (effective_music is not None and not use_normalize) else 1.0
+            v_cue_targets, m_cue_targets = _resolve_audio_cues(audio_cues, effective_dur, gain_mult=comp)
+
             v_chain = list(a0_steps)
-            if effective_music is not None and not use_normalize:
-                # amix without normalize=0 averages inputs by 1/N; double both inputs to preserve exact 1:1 percentage
-                v_chain.append("volume=2.0")
+            v_base_gain = voice_gain * comp
+            if v_cue_targets:
+                v_env = _build_audio_envelope_expr(v_base_gain, v_cue_targets)
+                v_chain.append(f"volume={v_env}:eval=frame")
+            elif abs(v_base_gain - 1.0) > 0.005:
+                v_chain.append(f"volume={v_base_gain:.4f}")
+            if ed["fade_in"]:
+                v_chain.append("afade=t=in:st=0:d=0.45")
+            if ed["fade_out"] and effective_dur > 0.7 and not effective_music:
+                v_chain.append(f"afade=t=out:st={max(0.0, effective_dur - 0.55):.2f}:d=0.55")
             filter_parts.append(f"[0:a]{','.join(v_chain)}[voice]")
 
             if effective_music is not None:
                 m_fade = min(float(ed["music_fade_out"]), max(0.0, effective_dur * 0.45))
                 music_gain = _level_ratio_to_gain(music_vol)
-                bgm_gain = music_gain if use_normalize else (music_gain * 2.0)
+                bgm_gain = music_gain * comp
                 bgm_steps_audio_only = [
                     "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo",
                     f"atrim=0:{effective_dur:.3f},asetpts=PTS-STARTPTS",
-                    f"volume={bgm_gain:.4f}",
                 ]
+                if m_cue_targets:
+                    m_env = _build_audio_envelope_expr(bgm_gain, m_cue_targets)
+                    bgm_steps_audio_only.append(f"volume={m_env}:eval=frame")
+                else:
+                    bgm_steps_audio_only.append(f"volume={bgm_gain:.4f}")
                 if ed["fade_in"]:
                     bgm_steps_audio_only.append("afade=t=in:st=0:d=0.45")
                 if m_fade > 0.05 and effective_dur > m_fade:
@@ -1514,7 +2021,13 @@ def _apply_edits_and_music_ffmpeg(
                 vid_cmd += ["-i", str(logo_path)]
                 lw = max(32, (int(round(tw * (float(ed.get("logo_size") or 16.0) / 100.0))) // 2) * 2)
                 lop = max(0.15, min(1.0, float(ed.get("logo_opacity") or 0.88)))
-                lx, ly = _logo_overlay_coords(str(ed.get("logo_pos") or "top-right"), tw, th)
+                lx, ly = _logo_overlay_coords(
+                    str(ed.get("logo_pos") or "top-right"),
+                    tw,
+                    th,
+                    ed.get("logo_x"),
+                    ed.get("logo_y"),
+                )
                 v_graph = (
                     f"[0:v]{pre_vf}[vmain];"
                     f"[2:v]scale={lw}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={lop:.2f}[logo];"
@@ -1524,6 +2037,12 @@ def _apply_edits_and_music_ffmpeg(
                 all_vf = ",".join(v_steps + v_post_steps) or "setsar=1"
                 v_graph = f"[0:v]{all_vf}[vout]"
 
+            base_vid_dest = (edit_tmp_dir / "pre_fx_base.mp4") if want_impact_fx else tmp_out
+            vid_end_pct = (
+                progress_range[0] + max(5, int((progress_range[1] - progress_range[0]) * 0.55))
+                if want_impact_fx
+                else progress_range[1]
+            )
             vid_cmd += [
                 "-filter_complex", v_graph,
                 "-map", "[vout]",
@@ -1533,16 +2052,32 @@ def _apply_edits_and_music_ffmpeg(
                 "-t", f"{effective_dur:.3f}",
                 "-shortest",
                 "-movflags", "+faststart",
-                str(tmp_out),
+                str(base_vid_dest),
             ]
-            return _run_ffmpeg_with_progress(
+            vid_proc = _run_ffmpeg_with_progress(
                 vid_cmd,
                 expected_dur=effective_dur,
                 start_pct=min(progress_range[1], progress_range[0] + 5),
-                end_pct=progress_range[1],
+                end_pct=vid_end_pct,
                 episode_id=episode_id,
-                stage_label="Finalizing video...",
+                stage_label="Preparing video base..." if want_impact_fx else "Finalizing video...",
                 timeout_sec=_ffmpeg_timeout_sec(),
+            )
+            if vid_proc.returncode != 0 or not want_impact_fx:
+                return vid_proc
+
+            return _apply_impact_shatter_fx(
+                ffmpeg_exe=ffmpeg_exe,
+                base_video_path=base_vid_dest,
+                mixed_wav_path=mixed_wav,
+                output_tmp_path=tmp_out,
+                edits=ed,
+                total_dur=effective_dur,
+                tw=tw,
+                th=th,
+                work_dir=edit_tmp_dir,
+                episode_id=episode_id,
+                progress_range=(vid_end_pct, progress_range[1]),
             )
 
         proc = _run_ffmpeg_pass(use_normalize=True)
@@ -1573,7 +2108,8 @@ def _assemble_with_ffmpeg(
     with tempfile.TemporaryDirectory(prefix="pegboard_asm_") as tmpdir:
         tmp = Path(tmpdir)
         segment_paths: List[Path] = []
-        vf_base = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,format=yuv420p"
+        asm_w, asm_h = _aspect_dimensions("9:16")
+        vf_base = f"scale={asm_w}:{asm_h}:force_original_aspect_ratio=increase,crop={asm_w}:{asm_h},fps=30,setsar=1,format=yuv420p"
 
         for idx, (s_num, assets) in enumerate(usable_scenes, start=1):
             scene_start_pct = max(1, 1 + int(((idx - 1) / total_scenes) * 83))
@@ -1616,11 +2152,11 @@ def _assemble_with_ffmpeg(
                 else:
                     cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
 
-                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (1440, 2560)
+                kb_w, kb_h = (asm_w, asm_h) if _is_low_mem_env() else (1080, 1920)
                 filter_complex = (
                     f"[0:v]setpts={slow_ratio:.4f}*(PTS-STARTPTS),{vf_base},settb=AVTB[v1];"
                     f"[1:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,crop={kb_w}:{kb_h},"
-                    f"zoompan=z='min(zoom+0.0012,1.14)':d={part2_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+                    f"zoompan=z='min(zoom+0.0012,1.14)':d={part2_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={asm_w}x{asm_h}:fps=30,"
                     f"setsar=1,format=yuv420p,settb=AVTB[v2];"
                     f"[v1][v2]xfade=transition=fade:duration={fade_dur:.2f}:offset={xfade_offset:.3f},setpts=PTS-STARTPTS,format=yuv420p[vout];"
                     f"[{audio_idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.015,apad[aout]"
@@ -1684,10 +2220,10 @@ def _assemble_with_ffmpeg(
                     cmd += ["-i", str(voice_path)]
                 else:
                     cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-                kb_w, kb_h = (1080, 1920) if _is_low_mem_env() else (1440, 2560)
+                kb_w, kb_h = (asm_w, asm_h) if _is_low_mem_env() else (1080, 1920)
                 vf = (
                     f"scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,crop={kb_w}:{kb_h},"
-                    f"zoompan=z='min(zoom+0.0012,1.14)':d={total_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+                    f"zoompan=z='min(zoom+0.0012,1.14)':d={total_frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={asm_w}x{asm_h}:fps=30,"
                     f"setsar=1,format=yuv420p"
                 )
                 cmd += [
@@ -1924,6 +2460,23 @@ def _assemble_episode_video_locked(episode_id: str) -> Dict[str, Any]:
     ep_path = _find_episode_dir(episode_id)
     if not ep_path:
         return {"status": "error", "message": f"Episode directory for {episode_id} not found"}
+
+    # If this episode belongs to Story Studio (full narration + ordered images), use the Story Studio builder
+    if (ep_path / "story_config.json").exists():
+        media_dir_chk = ep_path / "media"
+        per_scene_chk = _collect_scene_assets(episode_id, media_dir_chk)
+        has_scene_voice = any(a.get("voice") is not None and s > 1 for s, a in per_scene_chk)
+        if not has_scene_voice:
+            from app.services import story_studio_service
+
+            res = story_studio_service.build_story_video_for_episode(episode_id)
+            return {
+                "status": "ready",
+                "message": res.get("message") or "Rebuilt Story Studio video!",
+                "output_file": res.get("output_file"),
+                "output_version": int((ep_path / "final_render.mp4").stat().st_mtime * 1000) if (ep_path / "final_render.mp4").exists() else None,
+                "engine": "story-studio",
+            }
 
     media_dir = ep_path / "media"
     output_file = ep_path / "final_render.mp4"

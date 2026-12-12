@@ -949,7 +949,7 @@ def build_trend_adaptation_prompt(trend: Dict[str, Any], creator_twist: str = ""
 {voice_rules}
 
 [QUALITY RULES — CRITICAL]
-1. NEVER output generic placeholders. Every [ON SCREEN: ...] tag MUST describe a vivid, photorealistic camera shot (exact subject, setting, action, lighting, and expression) tailored to the creative twist above.
+1. NEVER output generic eye-level placeholders. Every [ON SCREEN: ...] tag MUST pair a fresh, unexpected visual concept/metaphor with a rotating camera angle per scene (16mm fisheye POV in Hook -> 90° overhead bird's-eye -> over-the-shoulder shadow -> 14mm worm's-eye hero low angle -> extreme macro detail -> stark silhouette payoff) and bold dual-tone lighting tailored to the creative twist above.
 2. Generate ALL {plan['scene_count']} scenes cleanly (Hook + Scene 1 through Scene {plan['scene_count'] - 1}) so the full script naturally fills {dur_str}.
 3. Write the ## Hook spoken Voice line to score 72+: use "you" or "your" inside the first 6 words, anchor with a specific detail or number, state stakes or contrast, keep it 9–20 words, and leave the outcome open.
 4. Follow the channel voice rules strictly — zero hype cliches or subscribe pitches.

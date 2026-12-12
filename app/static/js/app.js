@@ -57,6 +57,7 @@ const state = {
   loaderMessages: [],
   scripts: [],
   scriptSearch: '',
+  scriptCategoryFilter: 'all',
   activeScriptId: null,
   scriptEditMode: false,
   dirtyScripts: {},
@@ -390,6 +391,7 @@ function saveUiState() {
       activeScriptId: state.activeScriptId,
       scriptEditMode: state.scriptEditMode,
       scriptSearch: state.scriptSearch,
+      scriptCategoryFilter: state.scriptCategoryFilter,
       trends: {
         subtab: state.trends.subtab,
         filterSource: state.trends.filterSource,
@@ -426,6 +428,7 @@ function loadUiState() {
     if (saved.activeScriptId) state.activeScriptId = saved.activeScriptId;
     if (typeof saved.scriptEditMode === 'boolean') state.scriptEditMode = saved.scriptEditMode;
     if (typeof saved.scriptSearch === 'string') state.scriptSearch = saved.scriptSearch;
+    if (typeof saved.scriptCategoryFilter === 'string') state.scriptCategoryFilter = saved.scriptCategoryFilter;
     if (saved.trends && typeof saved.trends === 'object') {
       state.trends = { ...state.trends, ...saved.trends };
     }
@@ -1316,6 +1319,7 @@ async function renderCurrentRoute() {
       const changed = deps.some((u) => (_apiGetCache.get(u)?.rawText || '') !== prevRawMap.get(u));
       if (!changed) return;
       const activeEl = document.activeElement;
+      if (document.querySelector('.is-dragging')) return;
       if (activeEl && container.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
         return;
       }
@@ -3618,8 +3622,10 @@ async function renderEpisodeTracker(container) {
             <div class="ep-title-row">
               <h2><span class="code">${escapeHtml(ep.id)}</span>${escapeHtml(ep.title)}</h2>
               <span class="spec-chip">${escapeHtml(ep.stage || 'Draft')}</span>
+              ${ep.story_part_number ? `<span class="spec-chip">Part ${escapeHtml(ep.story_part_number)}</span>` : ''}
+              ${ep.category ? `<span class="spec-chip">${escapeHtml(ep.category)}</span>` : ''}
               ${ep.direct_edit ? `<span class="spec-chip">Direct Edit</span>` : ''}
-              ${ep.output_file ? `<span class="spec-chip" style="border-color:var(--teal);">MP4 Ready</span>` : ''}
+              ${ep.output_file ? `<span class="spec-chip" style="border-color:var(--teal);">MP4 Ready</span>` : (ep.video_purged ? `<span class="spec-chip">Script Saved</span>` : '')}
             </div>
             <div class="ep-sub">${ep.scheduled_date ? `Scheduled ${escapeHtml(ep.scheduled_date)} · ` : ''}${escapeHtml(ep.target_duration || '45s')} target</div>
           </div>
@@ -3657,6 +3663,7 @@ async function renderEpisodeTracker(container) {
         <button type="button" aria-pressed="${filter === 'media-pending'}" onclick="setTrackerFilter('media-pending')">Needs Files</button>
         <button type="button" aria-pressed="${filter === 'in-assembly'}" onclick="setTrackerFilter('in-assembly')">Ready to Build</button>
         <button type="button" aria-pressed="${filter === 'ready'}" onclick="setTrackerFilter('ready')">Scheduled / Ready</button>
+        <button type="button" aria-pressed="${filter === 'published'}" onclick="setTrackerFilter('published')">Published</button>
       </div>
       <input type="search" id="tracker-search-input" placeholder="Search video by ID or title..." value="${escapeAttr(state.epTrackerSearch)}" oninput="debouncedTrackerSearch(this.value)" style="flex:1; min-width:190px;" />
     </div>
@@ -4570,12 +4577,45 @@ async function renderScriptViewer(container) {
     state.activeScriptId = state.scripts[0].episode_id;
   }
 
+  const catSet = new Set(state.scripts.map((s) => s.category || 'Other'));
+  const catFilter = state.scriptCategoryFilter || 'all';
   const sq = (state.scriptSearch || '').trim().toLowerCase();
-  const filteredScripts = sq
-    ? state.scripts.filter((s) => `${s.episode_id} ${s.title}`.toLowerCase().includes(sq))
-    : state.scripts;
+  const filteredScripts = state.scripts.filter((s) => {
+    const isSeries = Number(s.part_count || 1) > 1 || Boolean(s.story_series_id && Number(s.part_count || 1) > 1);
+    const isPub = s.ep_status === 'published';
+    const cat = s.category || 'Other';
+    if (catFilter === 'series' && !isSeries) return false;
+    if (catFilter === 'single' && isSeries) return false;
+    if (catFilter === 'published' && !isPub) return false;
+    if (!['all', 'series', 'single', 'published'].includes(catFilter) && cat !== catFilter) return false;
+    if (sq && !`${s.episode_id} ${s.title} ${s.story_topic || ''} ${cat}`.toLowerCase().includes(sq)) return false;
+    return true;
+  });
 
-  const active = state.scripts.find((s) => s.episode_id === state.activeScriptId) || filteredScripts[0] || null;
+  // Group cleanly: Multi-part series kept together by Part order, singles grouped under their Category
+  const groupedScripts = new Map();
+  const orderedGroups = [...filteredScripts].sort((a, b) => {
+    const serA = a.story_series_id || '';
+    const serB = b.story_series_id || '';
+    if (serA && serA === serB) return Number(a.part_number || 1) - Number(b.part_number || 1);
+    return 0;
+  });
+  for (const s of orderedGroups) {
+    const isSeries = Boolean(s.story_series_id && Number(s.part_count || 1) > 1);
+    const gKey = isSeries
+      ? `ser:${s.story_series_id}`
+      : `cat:${s.category || 'Other'}`;
+    const gLabel = isSeries
+      ? `Series: ${s.story_topic || s.title} (${s.category || 'Other'} · ${s.part_count}P)`
+      : `${s.category || 'Other'}`;
+    if (!groupedScripts.has(gKey)) groupedScripts.set(gKey, { label: gLabel, items: [] });
+    groupedScripts.get(gKey).items.push(s);
+  }
+
+  const active = filteredScripts.find((s) => s.episode_id === state.activeScriptId)
+    || state.scripts.find((s) => s.episode_id === state.activeScriptId)
+    || filteredScripts[0]
+    || null;
   if (active) state.activeScriptId = active.episode_id;
 
   const draftContent = active ? (state.dirtyScripts[active.episode_id] ?? active.content ?? '') : '';
@@ -4592,32 +4632,44 @@ async function renderScriptViewer(container) {
   const activeEpMeta = active ? state.episodes.find((e) => e.id === active.episode_id) : null;
   const hasExtractedPrompts = Number(activeEpMeta?.total_prompts || 0) > 0;
 
+  const groupedListHtml = Array.from(groupedScripts.values()).map((grp) => `
+    <li class="script-group-hdr">${escapeHtml(grp.label)}</li>
+    ${grp.items.map((s) => `
+      <li>
+        <button type="button" aria-current="${active && active.episode_id === s.episode_id}" data-eid="${escapeAttr(s.episode_id)}" onclick="selectScript(this.dataset.eid)">
+          <span class="t">
+            <span>${s.part_number ? `P${s.part_number} · ` : ''}${escapeHtml(s.title)}</span>
+            <span class="mono" style="font-size:0.74rem; color:var(--ink-muted);">${escapeHtml(s.score ?? '')}</span>
+          </span>
+          <span class="s">${escapeHtml(s.episode_id)} · ${escapeHtml(s.target_duration || '45s')} · ${s.ep_status === 'published' ? (s.has_video ? 'Published (Video Kept)' : 'Published') : escapeHtml(s.status || 'Draft')}</span>
+        </button>
+      </li>
+    `).join('')}
+  `).join('');
+
   container.innerHTML = `
     <div class="page-head">
       <div>
         <h1>Scripts &amp; Gemini AI</h1>
-        <p class="sub">Write or edit scenes, ask Gemini AI to add or fix details, and create Image / Video / Voice prompts.</p>
+        <p class="sub">Organized by Series &amp; Category. Write or edit scenes, ask Gemini AI to add or fix details, and create prompts.</p>
       </div>
     </div>
 
     ${state.scripts.length ? `
       <div class="split">
         <div class="script-list-wrap">
-          <div class="script-search">
+          <div class="script-search" style="display:flex; flex-direction:column; gap:6px;">
             <input type="search" id="script-search-input" placeholder="Search ${state.scripts.length} script(s)..." value="${escapeAttr(state.scriptSearch)}" oninput="debouncedScriptSearch(this.value)" />
+            <select aria-label="Filter scripts by category or series" onchange="state.scriptCategoryFilter=this.value; saveUiState(); renderScriptViewer(document.getElementById('screen-content'))" style="font-size:0.78rem; padding:5px 8px;">
+              <option value="all" ${catFilter === 'all' ? 'selected' : ''}>All Scripts (${state.scripts.length})</option>
+              <option value="series" ${catFilter === 'series' ? 'selected' : ''}>Multi-Part Series</option>
+              <option value="single" ${catFilter === 'single' ? 'selected' : ''}>Single Shorts</option>
+              <option value="published" ${catFilter === 'published' ? 'selected' : ''}>Published Archive</option>
+              ${Array.from(catSet).sort().map((c) => `<option value="${escapeAttr(c)}" ${catFilter === c ? 'selected' : ''}>Category: ${escapeHtml(c)}</option>`).join('')}
+            </select>
           </div>
           <ul class="script-list">
-            ${filteredScripts.map((s) => `
-              <li>
-                <button type="button" aria-current="${active && active.episode_id === s.episode_id}" data-eid="${escapeAttr(s.episode_id)}" onclick="selectScript(this.dataset.eid)">
-                  <span class="t">
-                    <span>${escapeHtml(s.title)}</span>
-                    <span class="mono" style="font-size:0.74rem; color:var(--ink-muted);">${escapeHtml(s.score ?? '')}</span>
-                  </span>
-                  <span class="s">${escapeHtml(s.episode_id)} · ${escapeHtml(s.target_duration || '45s')} · ${escapeHtml(s.status || 'Draft')}</span>
-                </button>
-              </li>
-            `).join('')}
+            ${groupedListHtml || '<li style="padding:14px; font-size:0.82rem; color:var(--ink-muted);">No scripts match this filter.</li>'}
           </ul>
         </div>
 
@@ -6530,15 +6582,21 @@ const _studioAudioState = {
   outRel: null,
   outVer: null,
   mode: 'video',
-  eventsBound: false
+  eventsBound: false,
+  audioCues: [],
+  impactBeats: [],
+  rafId: null,
+  triggeredBeats: new Set(),
+  fxTimer: null
 };
 
 function _ensureStudioWebAudio() {
-  const vVol = Math.max(0.0, Math.min(1.6, Number(document.getElementById('ed-voice-vol')?.value ?? 1.0)));
+  const baseV = Math.max(0.0, Math.min(1.6, Number(document.getElementById('ed-voice-vol')?.value ?? 1.0)));
+  const maxCueV = (_studioAudioState.audioCues || []).reduce((mx, c) => Math.max(mx, Number(c?.voice_pct ?? 0) / 100), baseV);
   const vidEl = document.getElementById('studio-edit-video');
   // Keep native HTMLAudio/HTMLVideo playback unhooked for 0-100% so browsers never mute hardware audio;
   // only attach Web Audio gain when boosting voiceover above 100% or if already attached.
-  if (!vidEl || (vVol <= 1.02 && !vidEl._waSource)) {
+  if (!vidEl || (maxCueV <= 1.02 && !vidEl._waSource)) {
     return false;
   }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -6567,6 +6625,46 @@ function _ensureStudioWebAudio() {
   return true;
 }
 
+function _getEffectiveStudioAudioLevelsAt(baseV, baseM, timeSec, durSec) {
+  let effV = baseV;
+  let effM = baseM;
+  const cues = _studioAudioState.audioCues || [];
+  if (!cues.length || !Number.isFinite(timeSec)) {
+    return { vRatio: effV, mRatio: effM };
+  }
+  const t = Math.max(0, timeSec);
+  const totalDur = (Number.isFinite(durSec) && durSec > 0.4) ? durSec : 30.0;
+  for (const cue of cues) {
+    if (!cue) continue;
+    const mode = cue.mode === 'last' ? 'last' : 'range';
+    let s = 0;
+    let e = totalDur;
+    let holdEnd = true;
+    if (mode === 'last') {
+      const lastS = Math.max(0.5, Number(cue.last_sec ?? 4.0));
+      s = Math.max(0, totalDur - lastS);
+      e = totalDur;
+      holdEnd = true;
+    } else {
+      s = Math.max(0, Number(cue.start ?? 0));
+      e = (cue.end !== null && cue.end !== '' && Number.isFinite(Number(cue.end)))
+        ? Math.min(totalDur, Number(cue.end))
+        : totalDur;
+      holdEnd = cue.end === null || cue.end === '' || e >= totalDur - 0.04;
+    }
+    if (e <= s + 0.1 || t < s || t > e) continue;
+    const ramp = Math.max(0.05, Math.min(Number(cue.ramp ?? 0.5), (e - s) * 0.48));
+    const inW = Math.min(1, (t - s) / ramp);
+    const outW = holdEnd ? 1 : Math.min(1, (e - t) / ramp);
+    const w = Math.max(0, Math.min(1, Math.min(inW, outW)));
+    const targetV = Math.max(0, Math.min(1.6, Number(cue.voice_pct ?? 20) / 100));
+    const targetM = Math.max(0, Math.min(1.0, Number(cue.music_pct ?? 85) / 100));
+    effV = effV + (targetV - effV) * w;
+    effM = effM + (targetM - effM) * w;
+  }
+  return { vRatio: effV, mRatio: effM };
+}
+
 function _applyStudioGainsLive() {
   const vVol = Math.max(0.0, Math.min(1.6, Number(document.getElementById('ed-voice-vol')?.value ?? 1.0)));
   const mVol = Math.max(0.0, Math.min(1.0, Number(document.getElementById('ed-music-vol')?.value ?? 0.22)));
@@ -6581,8 +6679,11 @@ function _applyStudioGainsLive() {
 
   const vidEl = document.getElementById('studio-edit-video');
   const audEl = document.getElementById('studio-edit-audio');
-  const vGain = levelRatioToGain(vVol);
-  const mGain = levelRatioToGain(mVol);
+  const { vRatio, mRatio } = (vidEl && _studioAudioState.mode === 'audio' && _studioAudioState.rawRel)
+    ? _getEffectiveStudioAudioLevelsAt(vVol, mVol, vidEl.currentTime || 0, vidEl.duration)
+    : { vRatio: vVol, mRatio: mVol };
+  const vGain = levelRatioToGain(vRatio);
+  const mGain = levelRatioToGain(mRatio);
   if (vidEl && vidEl._waSource && _studioAudioState.vidGain && _studioAudioState.ctx) {
     if (_studioAudioState.ctx.state === 'suspended') {
       _studioAudioState.ctx.resume().catch(() => {});
@@ -6595,6 +6696,235 @@ function _applyStudioGainsLive() {
   if (audEl) {
     audEl.volume = Math.max(0.0, Math.min(1.0, mGain));
   }
+}
+
+function triggerLiveImpactFxBurst(manualTest = false) {
+  const el = document.getElementById('studio-live-impact-fx');
+  if (!el) return;
+  let style = document.getElementById('ed-impact-style')?.value || 'none';
+  if (style === 'none') {
+    if (!manualTest) return;
+    style = 'glass_crack';
+    showToast('Select an Impact Style above (currently Off) — previewing Glass Crack!');
+  }
+  const durMs = Math.max(250, Math.min(1200, Math.round(Number(document.getElementById('ed-impact-duration')?.value || 0.55) * 1000)));
+  if (_studioAudioState.fxTimer) {
+    clearTimeout(_studioAudioState.fxTimer);
+    _studioAudioState.fxTimer = null;
+  }
+  el.innerHTML = style === 'glass_crack'
+    ? '<svg viewBox="0 0 100 177" preserveAspectRatio="none" style="width:100%;height:100%;display:block;"><g stroke="#d8faff" stroke-width="0.9" fill="none" stroke-opacity="0.95"><path d="M50 88 L8 18 M50 88 L92 14 M50 88 L4 94 M50 88 L96 105 M50 88 L22 170 M50 88 L86 168 M28 52 L64 46 M34 128 L72 122"/></g></svg>'
+    : (style === 'slice_snap'
+        ? '<div style="width:100%;height:100%;background:repeating-linear-gradient(180deg, rgba(120,245,255,0.22) 0px, rgba(120,245,255,0.22) 3px, transparent 3px, transparent 22px);"></div>'
+        : '<div style="width:100%;height:100%;background:repeating-linear-gradient(90deg, rgba(255,255,255,0.18) 0 2px, transparent 2px 25%), repeating-linear-gradient(180deg, rgba(255,255,255,0.18) 0 2px, transparent 2px 17%);"></div>');
+  el.className = 'studio-live-impact-fx';
+  void el.offsetWidth;
+  el.style.animationDuration = `${durMs}ms`;
+  el.classList.add(`is-${style}`);
+  _studioAudioState.fxTimer = setTimeout(() => {
+    el.className = 'studio-live-impact-fx hidden';
+  }, durMs + 40);
+}
+
+function _stopStudioLiveMonitor() {
+  if (_studioAudioState.rafId) {
+    cancelAnimationFrame(_studioAudioState.rafId);
+    _studioAudioState.rafId = null;
+  }
+}
+
+function _startStudioLiveMonitor() {
+  _stopStudioLiveMonitor();
+  const vidEl = document.getElementById('studio-edit-video');
+  if (!vidEl) return;
+  const tick = () => {
+    if (vidEl.paused || vidEl.ended) {
+      _studioAudioState.rafId = null;
+      return;
+    }
+    if ((_studioAudioState.audioCues || []).length > 0) {
+      _applyStudioGainsLive();
+    }
+    const impStyle = document.getElementById('ed-impact-style')?.value || 'none';
+    const bRef = state.studioBakedEdits || {};
+    const usingRaw = Boolean(_studioAudioState.rawRel) && (_studioAudioState.mode === 'audio' || _studioHasVisualDiffFromBaked());
+    const alreadyBakedFx = !usingRaw && impStyle === (bRef.impact_style || 'none');
+    if (impStyle !== 'none' && !alreadyBakedFx && (_studioAudioState.impactBeats || []).length > 0) {
+      const t = Number(vidEl.currentTime || 0);
+      for (const b of _studioAudioState.impactBeats) {
+        if (t >= b && t <= b + 0.14 && !_studioAudioState.triggeredBeats.has(b)) {
+          _studioAudioState.triggeredBeats.add(b);
+          triggerLiveImpactFxBurst(false);
+        }
+      }
+    }
+    _studioAudioState.rafId = requestAnimationFrame(tick);
+  };
+  _studioAudioState.rafId = requestAnimationFrame(tick);
+}
+
+function renderStudioAudioCuesList() {
+  const wrap = document.getElementById('studio-audio-cues-list');
+  if (!wrap) return;
+  const cues = _studioAudioState.audioCues || [];
+  if (!cues.length) {
+    wrap.innerHTML = '<div style="font-size:0.75rem; color:var(--ink-muted);">No timed rules yet — voice &amp; music stay constant. Tap a preset above or <strong>+ Add Rule</strong>.</div>';
+    return;
+  }
+  wrap.innerHTML = cues.map((cue, idx) => {
+    const isLast = cue.mode === 'last';
+    return `
+      <div class="studio-cue-card">
+        <div class="studio-cue-row-top">
+          <select aria-label="Timing mode" onchange="updateStudioAudioCue(${idx}, 'mode', this.value)">
+            <option value="last" ${isLast ? 'selected' : ''}>Last X Seconds (Outro)</option>
+            <option value="range" ${!isLast ? 'selected' : ''}>Start → End Time</option>
+          </select>
+          ${isLast ? `
+            <span style="font-size:0.76rem; color:var(--ink-muted);">Last</span>
+            <input type="number" min="0.5" max="120" step="0.5" value="${Number(cue.last_sec ?? 4)}" style="width:68px;" oninput="updateStudioAudioCue(${idx}, 'last_sec', Number(this.value || 4))" />
+            <span style="font-size:0.76rem; color:var(--ink-muted);">sec</span>
+          ` : `
+            <input type="number" min="0" step="0.1" value="${Number(cue.start ?? 0)}" style="width:66px;" placeholder="Start" oninput="updateStudioAudioCue(${idx}, 'start', Number(this.value || 0))" />
+            <button type="button" class="btn btn-small" onclick="setStudioAudioCueFromVideo(${idx}, 'start')" title="Use current video time">Set</button>
+            <span style="font-size:0.76rem;">to</span>
+            <input type="number" min="0.1" step="0.1" value="${cue.end ?? ''}" style="width:66px;" placeholder="End" oninput="updateStudioAudioCue(${idx}, 'end', this.value === '' ? null : Number(this.value))" />
+            <button type="button" class="btn btn-small" onclick="setStudioAudioCueFromVideo(${idx}, 'end')" title="Use current video time">Set</button>
+          `}
+          <button type="button" class="link-btn danger" style="margin-left:auto; font-size:0.74rem;" onclick="removeStudioAudioCue(${idx})">Remove</button>
+        </div>
+        <div class="studio-cue-metrics">
+          <div>
+            <label>Voice % (0–160)</label>
+            <input type="number" min="0" max="160" step="5" value="${Number(cue.voice_pct ?? 20)}" oninput="updateStudioAudioCue(${idx}, 'voice_pct', Number(this.value || 0))" />
+          </div>
+          <div>
+            <label>BG Music % (0–100)</label>
+            <input type="number" min="0" max="100" step="5" value="${Number(cue.music_pct ?? 85)}" oninput="updateStudioAudioCue(${idx}, 'music_pct', Number(this.value || 0))" />
+          </div>
+          <div>
+            <label>Smooth Ramp (s)</label>
+            <input type="number" min="0.05" max="2.5" step="0.1" value="${Number(cue.ramp ?? 0.5)}" oninput="updateStudioAudioCue(${idx}, 'ramp', Number(this.value || 0.5))" />
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function addStudioAudioCue(presetObj = null) {
+  if ((_studioAudioState.audioCues || []).length >= 12) {
+    showToast('Maximum 12 timed audio cues allowed.', 'error');
+    return;
+  }
+  const cue = presetObj || { mode: 'last', start: 0, end: null, last_sec: 4.0, voice_pct: 15, music_pct: 90, ramp: 0.5 };
+  _studioAudioState.audioCues.push({ ...cue });
+  _ensureStudioWebAudio();
+  renderStudioAudioCuesList();
+  _applyStudioGainsLive();
+}
+
+function applyStudioAudioCuePreset(kind) {
+  if (kind === 'outro_drop') {
+    addStudioAudioCue({ mode: 'last', start: 0, end: null, last_sec: 4.0, voice_pct: 15, music_pct: 90, ramp: 0.6 });
+  } else if (kind === 'outro_music') {
+    addStudioAudioCue({ mode: 'last', start: 0, end: null, last_sec: 3.0, voice_pct: 0, music_pct: 100, ramp: 0.45 });
+  } else if (kind === 'intro_swell') {
+    addStudioAudioCue({ mode: 'range', start: 0.0, end: 1.5, last_sec: 4.0, voice_pct: 40, music_pct: 85, ramp: 0.35 });
+  }
+}
+
+function updateStudioAudioCue(idx, field, val) {
+  const cue = (_studioAudioState.audioCues || [])[idx];
+  if (!cue) return;
+  cue[field] = val;
+  if (field === 'mode') {
+    renderStudioAudioCuesList();
+  }
+  if (field === 'voice_pct') {
+    _ensureStudioWebAudio();
+  }
+  _applyStudioGainsLive();
+}
+
+function removeStudioAudioCue(idx) {
+  (_studioAudioState.audioCues || []).splice(idx, 1);
+  renderStudioAudioCuesList();
+  _applyStudioGainsLive();
+}
+
+function setStudioAudioCueFromVideo(idx, which) {
+  const vidEl = document.getElementById('studio-edit-video');
+  const cue = (_studioAudioState.audioCues || [])[idx];
+  if (!vidEl || !cue) return;
+  const t = Number((vidEl.currentTime || 0).toFixed(1));
+  cue[which] = t;
+  renderStudioAudioCuesList();
+  _applyStudioGainsLive();
+}
+
+function renderStudioImpactBeatsList() {
+  const wrap = document.getElementById('studio-impact-beats-list');
+  if (!wrap) return;
+  const beats = _studioAudioState.impactBeats || [];
+  if (!beats.length) {
+    wrap.innerHTML = '<span style="font-size:0.75rem; color:var(--ink-muted);">No beats marked yet — play the video &amp; tap <strong>+ Mark Beat (Playhead)</strong> on music drops.</span>';
+    return;
+  }
+  wrap.innerHTML = beats.map((b, idx) => `
+    <span class="studio-beat-chip">
+      <span>⚡</span>
+      <input type="number" min="0" max="600" step="0.1" value="${Number(b).toFixed(1)}" onchange="updateStudioImpactBeat(${idx}, this.value)" />s
+      <button type="button" onclick="removeStudioImpactBeat(${idx})" title="Remove beat">×</button>
+    </span>
+  `).join('');
+}
+
+function markStudioImpactBeatFromVideo() {
+  const vidEl = document.getElementById('studio-edit-video');
+  const t = vidEl ? Number((vidEl.currentTime || 0).toFixed(1)) : 0.5;
+  addStudioImpactBeat(t);
+  const styleEl = document.getElementById('ed-impact-style');
+  if (styleEl && styleEl.value === 'none') {
+    styleEl.value = 'glass_crack';
+  }
+  onStudioControlPreview();
+}
+
+function addStudioImpactBeat(secVal) {
+  const v = Math.max(0, Math.min(600, Number(Number(secVal || 0).toFixed(2))));
+  const list = _studioAudioState.impactBeats || [];
+  if (list.length >= 8) {
+    showToast('Maximum 8 impact beats per Short.', 'error');
+    return;
+  }
+  if (!list.some((x) => Math.abs(x - v) < 0.25)) {
+    list.push(v);
+    list.sort((a, b) => a - b);
+    _studioAudioState.impactBeats = list;
+  }
+  renderStudioImpactBeatsList();
+  onStudioControlPreview();
+}
+
+function updateStudioImpactBeat(idx, rawVal) {
+  const v = Math.max(0, Math.min(600, Number(Number(rawVal || 0).toFixed(2))));
+  _studioAudioState.impactBeats[idx] = v;
+  _studioAudioState.impactBeats.sort((a, b) => a - b);
+  renderStudioImpactBeatsList();
+  onStudioControlPreview();
+}
+
+function removeStudioImpactBeat(idx) {
+  _studioAudioState.impactBeats.splice(idx, 1);
+  renderStudioImpactBeatsList();
+  onStudioControlPreview();
+}
+
+function clearStudioImpactBeats() {
+  _studioAudioState.impactBeats = [];
+  renderStudioImpactBeatsList();
+  onStudioControlPreview();
 }
 
 function _getStudioMusicSlicePosition(videoTimeSec) {
@@ -6620,7 +6950,9 @@ function _bindStudioLiveMediaEvents() {
 
   vidEl.addEventListener('play', () => {
     _ensureStudioWebAudio();
+    _studioAudioState.triggeredBeats.clear();
     _applyStudioGainsLive();
+    _startStudioLiveMonitor();
     vidEl.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
     if (_studioAudioState.mode === 'audio' && _studioAudioState.rawRel && audEl.getAttribute('src')) {
       try {
@@ -6630,11 +6962,18 @@ function _bindStudioLiveMediaEvents() {
     }
   });
   vidEl.addEventListener('pause', () => {
+    _stopStudioLiveMonitor();
     if (_studioAudioState.mode === 'audio' && _studioAudioState.rawRel && !audEl.paused) {
       try { audEl.pause(); } catch {}
     }
   });
+  vidEl.addEventListener('ended', () => {
+    _stopStudioLiveMonitor();
+    _studioAudioState.triggeredBeats.clear();
+  });
   vidEl.addEventListener('seeking', () => {
+    _studioAudioState.triggeredBeats.clear();
+    _applyStudioGainsLive();
     if (_studioAudioState.mode === 'audio' && _studioAudioState.rawRel && audEl.getAttribute('src')) {
       try { audEl.currentTime = _getStudioMusicSlicePosition(vidEl.currentTime || 0); } catch {}
     }
@@ -6940,7 +7279,27 @@ async function fetchStudioSourceFromInput() {
   await retryFetchStudioSourceClip(rawUrl);
 }
 
+const STUDIO_OVERLAY_POS_XY = {
+  top: [50, 14],
+  upper: [50, 26],
+  center: [50, 50],
+  lower: [50, 68],
+  bottom: [50, 78],
+};
+
+const STUDIO_LOGO_POS_XY = {
+  'top-right': [86, 10],
+  'top-left': [14, 10],
+  'bottom-right': [86, 86],
+  'bottom-left': [14, 86],
+  center: [50, 50],
+};
+
 function _readCurrentStudioVisualState() {
+  const ovPos = document.getElementById('ed-overlay-pos')?.value || 'top';
+  const ovDef = STUDIO_OVERLAY_POS_XY[ovPos] || [50, 14];
+  const logoPos = document.getElementById('ed-logo-pos')?.value || 'top-right';
+  const logoDef = STUDIO_LOGO_POS_XY[logoPos] || [86, 10];
   return {
     aspect_ratio: document.getElementById('ed-aspect')?.value || '9:16',
     fit_mode: document.getElementById('ed-fit-mode')?.value || 'crop',
@@ -6955,18 +7314,30 @@ function _readCurrentStudioVisualState() {
     contrast: Number(document.getElementById('ed-contrast')?.value || 1.0),
     saturation: Number(document.getElementById('ed-saturation')?.value || 1.0),
     overlay_text: (document.getElementById('ed-overlay-text')?.value || '').trim(),
-    overlay_pos: document.getElementById('ed-overlay-pos')?.value || 'top',
+    overlay_pos: ovPos,
+    overlay_x: Number(document.getElementById('ed-overlay-x')?.value ?? ovDef[0]),
+    overlay_y: Number(document.getElementById('ed-overlay-y')?.value ?? ovDef[1]),
     overlay_style: document.getElementById('ed-overlay-style')?.value || 'shadow',
     overlay_size: Number(document.getElementById('ed-overlay-size')?.value || 58),
     logo_enabled: Boolean(document.getElementById('ed-logo-enabled')?.checked),
-    logo_pos: document.getElementById('ed-logo-pos')?.value || 'top-right',
+    logo_pos: logoPos,
+    logo_x: Number(document.getElementById('ed-logo-x')?.value ?? logoDef[0]),
+    logo_y: Number(document.getElementById('ed-logo-y')?.value ?? logoDef[1]),
     logo_size: Number(document.getElementById('ed-logo-size')?.value || 16),
-    logo_opacity: Number(document.getElementById('ed-logo-opacity')?.value || 0.88)
+    logo_opacity: Number(document.getElementById('ed-logo-opacity')?.value || 0.88),
+    impact_style: document.getElementById('ed-impact-style')?.value || 'none',
+    impact_duration: Number(document.getElementById('ed-impact-duration')?.value || 0.55),
+    impact_intensity: Number(document.getElementById('ed-impact-intensity')?.value || 1.0),
+    impact_beats: [...(_studioAudioState.impactBeats || [])]
   };
 }
 
 function _setStudioBakedState(ed = {}, hasOutput = true) {
   const s = hasOutput ? (ed || {}) : {};
+  const ovPos = s.overlay_pos || 'top';
+  const ovDef = STUDIO_OVERLAY_POS_XY[ovPos] || [50, 14];
+  const logoPos = s.logo_pos || 'top-right';
+  const logoDef = STUDIO_LOGO_POS_XY[logoPos] || [86, 10];
   state.studioBakedEdits = {
     aspect_ratio: s.aspect_ratio || '9:16',
     fit_mode: s.fit_mode || 'crop',
@@ -6981,13 +7352,21 @@ function _setStudioBakedState(ed = {}, hasOutput = true) {
     contrast: Number(s.contrast ?? 1.0),
     saturation: Number(s.saturation ?? 1.0),
     overlay_text: String(s.overlay_text || '').trim(),
-    overlay_pos: s.overlay_pos || 'top',
+    overlay_pos: ovPos,
+    overlay_x: Number(s.overlay_x ?? ovDef[0]),
+    overlay_y: Number(s.overlay_y ?? ovDef[1]),
     overlay_style: s.overlay_style || 'shadow',
     overlay_size: Number(s.overlay_size ?? 58),
     logo_enabled: Boolean(s.logo_enabled),
-    logo_pos: s.logo_pos || 'top-right',
+    logo_pos: logoPos,
+    logo_x: Number(s.logo_x ?? logoDef[0]),
+    logo_y: Number(s.logo_y ?? logoDef[1]),
     logo_size: Number(s.logo_size ?? 16),
-    logo_opacity: Number(s.logo_opacity ?? 0.88)
+    logo_opacity: Number(s.logo_opacity ?? 0.88),
+    impact_style: s.impact_style || 'none',
+    impact_duration: Number(s.impact_duration ?? 0.55),
+    impact_intensity: Number(s.impact_intensity ?? 1.0),
+    impact_beats: Array.isArray(s.impact_beats) ? [...s.impact_beats] : []
   };
   state.studioBakedZoom = state.studioBakedEdits.zoom;
   state.studioBakedPanX = state.studioBakedEdits.pan_x;
@@ -7026,20 +7405,32 @@ function _studioHasVisualDiffFromBaked() {
     || cur.overlay_text !== b.overlay_text
     || (Boolean(cur.overlay_text) && (
       cur.overlay_pos !== b.overlay_pos
+      || Math.abs(cur.overlay_x - Number(b.overlay_x ?? 50)) > 0.8
+      || Math.abs(cur.overlay_y - Number(b.overlay_y ?? 14)) > 0.8
       || cur.overlay_style !== b.overlay_style
       || Math.abs(cur.overlay_size - b.overlay_size) > 1
     ))
     || cur.logo_enabled !== b.logo_enabled
     || (cur.logo_enabled && (
       cur.logo_pos !== b.logo_pos
+      || Math.abs(cur.logo_x - Number(b.logo_x ?? 86)) > 0.8
+      || Math.abs(cur.logo_y - Number(b.logo_y ?? 10)) > 0.8
       || Math.abs(cur.logo_size - b.logo_size) > 0.5
       || Math.abs(cur.logo_opacity - b.logo_opacity) > 0.02
+    ))
+    || cur.impact_style !== (b.impact_style || 'none')
+    || (cur.impact_style !== 'none' && (
+      JSON.stringify(cur.impact_beats || []) !== JSON.stringify(b.impact_beats || [])
+      || Math.abs(cur.impact_duration - Number(b.impact_duration ?? 0.55)) > 0.02
+      || Math.abs(cur.impact_intensity - Number(b.impact_intensity ?? 1.0)) > 0.05
     ))
   );
 }
 
 function onStudioControlPreview() {
   const cur = _readCurrentStudioVisualState();
+  const impValEl = document.getElementById('ed-impact-intensity-val');
+  if (impValEl) impValEl.textContent = `${Math.round(cur.impact_intensity * 100)}%`;
   const aspect = cur.aspect_ratio;
   const fitMode = cur.fit_mode;
   const rot = cur.rotation;
@@ -7091,21 +7482,33 @@ function onStudioControlPreview() {
   // Live text overlay preview on video stage
   const ovText = cur.overlay_text;
   const ovPos = cur.overlay_pos;
+  const ovX = cur.overlay_x;
+  const ovY = cur.overlay_y;
   const ovStyle = cur.overlay_style;
   const ovSize = cur.overlay_size;
   const ovSizeLabel = document.getElementById('ed-overlay-size-val');
   if (ovSizeLabel) ovSizeLabel.textContent = String(ovSize);
+  const ovXLabel = document.getElementById('ed-overlay-x-val');
+  const ovYLabel = document.getElementById('ed-overlay-y-val');
+  if (ovXLabel) ovXLabel.textContent = `${Math.round(ovX)}%`;
+  if (ovYLabel) ovYLabel.textContent = `${Math.round(ovY)}%`;
   const ovEl = document.getElementById('studio-live-text-overlay');
   if (ovEl) {
     const matchesBakedOverlay = !usingUnbakedRaw
       && Boolean(ovText)
       && ovText === (b.overlay_text || '')
       && ovPos === (b.overlay_pos || 'top')
+      && Math.abs(ovX - Number(b.overlay_x ?? 50)) <= 0.8
+      && Math.abs(ovY - Number(b.overlay_y ?? 14)) <= 0.8
       && ovStyle === (b.overlay_style || 'shadow')
       && Math.abs(ovSize - Number(b.overlay_size || 58)) <= 1;
-    if (ovText && !matchesBakedOverlay) {
+    if (ovText) {
       ovEl.textContent = ovText;
-      ovEl.className = `studio-live-overlay pos-${ovPos} style-${ovStyle}`;
+      ovEl.className = `studio-live-overlay style-${ovStyle}${matchesBakedOverlay ? ' is-baked-handle' : ''}`;
+      ovEl.style.left = `${ovX}%`;
+      ovEl.style.top = `${ovY}%`;
+      ovEl.style.bottom = 'auto';
+      ovEl.style.transform = 'translate(-50%, -50%)';
       ovEl.style.fontSize = `${Math.max(12, Math.round(ovSize * 0.28))}px`;
     } else {
       ovEl.className = 'studio-live-overlay hidden';
@@ -7115,12 +7518,18 @@ function onStudioControlPreview() {
   // Live channel logo preview overlay
   const logoEnabled = cur.logo_enabled;
   const logoPos = cur.logo_pos;
+  const logoX = cur.logo_x;
+  const logoY = cur.logo_y;
   const logoSize = cur.logo_size;
   const logoOpacity = cur.logo_opacity;
   const lSizeEl = document.getElementById('ed-logo-size-val');
   if (lSizeEl) lSizeEl.textContent = `${Math.round(logoSize)}%`;
   const lOpEl = document.getElementById('ed-logo-opacity-val');
   if (lOpEl) lOpEl.textContent = `${Math.round(logoOpacity * 100)}%`;
+  const lXEl = document.getElementById('ed-logo-x-val');
+  const lYEl = document.getElementById('ed-logo-y-val');
+  if (lXEl) lXEl.textContent = `${Math.round(logoX)}%`;
+  if (lYEl) lYEl.textContent = `${Math.round(logoY)}%`;
 
   const logoEl = document.getElementById('studio-live-logo-overlay');
   if (logoEl) {
@@ -7129,17 +7538,24 @@ function onStudioControlPreview() {
       && Boolean(b.logo_enabled)
       && logoEnabled === true
       && logoPos === (b.logo_pos || 'top-right')
+      && Math.abs(logoX - Number(b.logo_x ?? 86)) <= 0.8
+      && Math.abs(logoY - Number(b.logo_y ?? 10)) <= 0.8
       && Math.abs(logoSize - Number(b.logo_size || 16)) < 0.5
       && Math.abs(logoOpacity - Number(b.logo_opacity || 0.88)) < 0.02;
-    if (logoEnabled && info.has_logo && info.logo_url && !sameBakedLogo) {
+    if (logoEnabled && info.has_logo && info.logo_url) {
       const nextSrc = `${resolveAssetUrl(info.logo_url)}?v=${encodeURIComponent(info.version || '1')}`;
       if (logoEl.dataset.srcKey !== nextSrc) {
         logoEl.src = nextSrc;
         logoEl.dataset.srcKey = nextSrc;
       }
-      logoEl.className = `studio-live-logo pos-${logoPos}`;
+      logoEl.className = `studio-live-logo${sameBakedLogo ? ' is-baked-handle' : ''}`;
+      logoEl.style.left = `${logoX}%`;
+      logoEl.style.top = `${logoY}%`;
+      logoEl.style.right = 'auto';
+      logoEl.style.bottom = 'auto';
+      logoEl.style.transform = 'translate(-50%, -50%)';
       logoEl.style.width = `${logoSize}%`;
-      logoEl.style.opacity = String(logoOpacity);
+      logoEl.style.opacity = sameBakedLogo ? '0.18' : String(logoOpacity);
     } else {
       logoEl.className = 'studio-live-logo hidden';
     }
@@ -7196,6 +7612,96 @@ function onStudioControlPreview() {
       vid.playbackRate = Number(document.getElementById('ed-speed')?.value || 1.0);
     } catch {}
   }
+}
+
+function onStudioOverlayPresetChange() {
+  const pos = document.getElementById('ed-overlay-pos')?.value || 'top';
+  const xy = STUDIO_OVERLAY_POS_XY[pos];
+  if (xy) {
+    const xEl = document.getElementById('ed-overlay-x');
+    const yEl = document.getElementById('ed-overlay-y');
+    if (xEl) xEl.value = String(xy[0]);
+    if (yEl) yEl.value = String(xy[1]);
+  }
+  onStudioControlPreview();
+}
+
+function onStudioOverlayCoordInput() {
+  const sel = document.getElementById('ed-overlay-pos');
+  if (sel) sel.value = 'custom';
+  onStudioControlPreview();
+}
+
+function onStudioLogoPresetChange() {
+  const pos = document.getElementById('ed-logo-pos')?.value || 'top-right';
+  const xy = STUDIO_LOGO_POS_XY[pos];
+  if (xy) {
+    const xEl = document.getElementById('ed-logo-x');
+    const yEl = document.getElementById('ed-logo-y');
+    if (xEl) xEl.value = String(xy[0]);
+    if (yEl) yEl.value = String(xy[1]);
+  }
+  onStudioControlPreview();
+}
+
+function onStudioLogoCoordInput() {
+  const sel = document.getElementById('ed-logo-pos');
+  if (sel) sel.value = 'custom';
+  onStudioControlPreview();
+}
+
+function startStudioStageDrag(ev, kind) {
+  if (ev.button !== undefined && ev.button !== 0) return;
+  const stage = document.getElementById('studio-preview-stage');
+  const dragEl = ev.currentTarget;
+  if (!stage || !dragEl) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  dragEl.classList.add('is-dragging');
+  try { dragEl.setPointerCapture?.(ev.pointerId); } catch {}
+
+  const updateAtPoint = (clientX, clientY) => {
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const rawX = ((clientX - rect.left) / rect.width) * 100;
+    const rawY = ((clientY - rect.top) / rect.height) * 100;
+    if (kind === 'overlay') {
+      const ox = Math.max(8, Math.min(92, Math.round(rawX)));
+      const oy = Math.max(6, Math.min(92, Math.round(rawY)));
+      const xInp = document.getElementById('ed-overlay-x');
+      const yInp = document.getElementById('ed-overlay-y');
+      const sel = document.getElementById('ed-overlay-pos');
+      if (xInp) xInp.value = String(ox);
+      if (yInp) yInp.value = String(oy);
+      if (sel) sel.value = 'custom';
+    } else {
+      const lx = Math.max(5, Math.min(95, Math.round(rawX)));
+      const ly = Math.max(5, Math.min(95, Math.round(rawY)));
+      const xInp = document.getElementById('ed-logo-x');
+      const yInp = document.getElementById('ed-logo-y');
+      const sel = document.getElementById('ed-logo-pos');
+      if (xInp) xInp.value = String(lx);
+      if (yInp) yInp.value = String(ly);
+      if (sel) sel.value = 'custom';
+    }
+    onStudioControlPreview();
+  };
+
+  updateAtPoint(ev.clientX, ev.clientY);
+  const onMove = (moveEv) => {
+    moveEv.preventDefault();
+    updateAtPoint(moveEv.clientX, moveEv.clientY);
+  };
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    dragEl.classList.remove('is-dragging');
+  };
+  window.addEventListener('pointermove', onMove, { passive: false });
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
 }
 
 function onStudioVoicePctSync(source) {
@@ -7277,13 +7783,21 @@ function _populateStudioControls(ed, musicVol) {
   setChk('ed-fade-in', v.fade_in);
   setChk('ed-fade-out', v.fade_out);
   setVal('ed-overlay-text', v.overlay_text || '');
-  setVal('ed-overlay-pos', v.overlay_pos || 'top');
+  const ovPos = v.overlay_pos || 'top';
+  const ovDef = STUDIO_OVERLAY_POS_XY[ovPos] || [50, 14];
+  setVal('ed-overlay-pos', ovPos);
+  setVal('ed-overlay-x', v.overlay_x ?? ovDef[0]);
+  setVal('ed-overlay-y', v.overlay_y ?? ovDef[1]);
   setVal('ed-overlay-style', v.overlay_style || 'shadow');
   setVal('ed-overlay-size', v.overlay_size ?? 58);
   setVal('ed-overlay-start', v.overlay_start ?? 0);
   setVal('ed-overlay-end', v.overlay_end ?? '');
   setChk('ed-logo-enabled', v.logo_enabled);
-  setVal('ed-logo-pos', v.logo_pos || 'top-right');
+  const logoPos = v.logo_pos || 'top-right';
+  const logoDef = STUDIO_LOGO_POS_XY[logoPos] || [86, 10];
+  setVal('ed-logo-pos', logoPos);
+  setVal('ed-logo-x', v.logo_x ?? logoDef[0]);
+  setVal('ed-logo-y', v.logo_y ?? logoDef[1]);
   setVal('ed-logo-size', v.logo_size ?? 16);
   setVal('ed-logo-opacity', v.logo_opacity ?? 0.88);
   setVal('ed-voice-vol', v.voice_volume ?? 1.0);
@@ -7293,6 +7807,13 @@ function _populateStudioControls(ed, musicVol) {
   setVal('ed-music-start', v.music_start ?? 0);
   setVal('ed-music-end', v.music_end ?? '');
   setVal('ed-music-fade', v.music_fade_out ?? 1.2);
+  setVal('ed-impact-style', v.impact_style || 'none');
+  setVal('ed-impact-duration', Number(v.impact_duration ?? 0.55).toFixed(2));
+  setVal('ed-impact-intensity', v.impact_intensity ?? 1.0);
+  _studioAudioState.audioCues = Array.isArray(v.audio_cues) ? v.audio_cues.map((c) => ({ ...c })) : [];
+  _studioAudioState.impactBeats = Array.isArray(v.impact_beats) ? [...v.impact_beats] : [];
+  renderStudioAudioCuesList();
+  renderStudioImpactBeatsList();
   onStudioControlPreview();
   onStudioAudioSliderChange();
 }
@@ -7404,6 +7925,7 @@ async function openEditEpisodeModal(epId, restoreOpts = null) {
 }
 
 function closeEditEpisodeModal() {
+  _stopStudioLiveMonitor();
   const vidEl = document.getElementById('studio-edit-video');
   const audEl = document.getElementById('studio-edit-audio');
   if (vidEl) { try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch {} }
@@ -7453,6 +7975,8 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
     vignette: Boolean(document.getElementById('ed-vignette')?.checked),
     overlay_text: document.getElementById('ed-overlay-text')?.value.trim() || '',
     overlay_pos: document.getElementById('ed-overlay-pos')?.value || 'top',
+    overlay_x: Number(document.getElementById('ed-overlay-x')?.value ?? 50),
+    overlay_y: Number(document.getElementById('ed-overlay-y')?.value ?? 14),
     overlay_style: document.getElementById('ed-overlay-style')?.value || 'shadow',
     overlay_size: Number(document.getElementById('ed-overlay-size')?.value || 58),
     overlay_start: Number(document.getElementById('ed-overlay-start')?.value || 0),
@@ -7461,6 +7985,8 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
     fade_out: Boolean(document.getElementById('ed-fade-out')?.checked),
     logo_enabled: Boolean(document.getElementById('ed-logo-enabled')?.checked),
     logo_pos: document.getElementById('ed-logo-pos')?.value || 'top-right',
+    logo_x: Number(document.getElementById('ed-logo-x')?.value ?? 86),
+    logo_y: Number(document.getElementById('ed-logo-y')?.value ?? 10),
     logo_size: Number(document.getElementById('ed-logo-size')?.value || 16),
     logo_opacity: Number(document.getElementById('ed-logo-opacity')?.value || 0.88),
     voice_volume: Number(document.getElementById('ed-voice-vol')?.value ?? 1.0),
@@ -7469,7 +7995,12 @@ async function applyStudioVideoAudioEdits(closeAfter = true) {
     music_volume: Number(document.getElementById('ed-music-vol')?.value ?? 0.22),
     music_start: musicStart,
     music_end: musicEnd,
-    music_fade_out: Number(document.getElementById('ed-music-fade')?.value ?? 1.2)
+    music_fade_out: Number(document.getElementById('ed-music-fade')?.value ?? 1.2),
+    audio_cues: (_studioAudioState.audioCues || []).map((c) => ({ ...c })),
+    impact_style: document.getElementById('ed-impact-style')?.value || 'none',
+    impact_beats: [...(_studioAudioState.impactBeats || [])],
+    impact_duration: Number(document.getElementById('ed-impact-duration')?.value || 0.55),
+    impact_intensity: Number(document.getElementById('ed-impact-intensity')?.value || 1.0)
   };
 
   const btn = document.getElementById('btn-apply-studio-edits');
@@ -7647,10 +8178,11 @@ async function resetStudioVideoAudioEdits() {
     zoom: 1.0, pan_x: 0, pan_y: 0, trim_start: 0, trim_end: null,
     speed: 1.0, motion_effect: 'none', color_preset: 'none', brightness: 0, contrast: 1.0, saturation: 1.0,
     sharpen: false, vignette: false,
-    overlay_text: '', overlay_pos: 'top', overlay_style: 'shadow', overlay_size: 58, overlay_start: 0, overlay_end: null,
+    overlay_text: '', overlay_pos: 'top', overlay_x: 50, overlay_y: 14, overlay_style: 'shadow', overlay_size: 58, overlay_start: 0, overlay_end: null,
     fade_in: false, fade_out: false,
-    logo_enabled: false, logo_pos: 'top-right', logo_size: 16, logo_opacity: 0.88,
-    voice_volume: 1.0, voice_effect: 'none', voice_eq: 'none', music_start: 0, music_end: null, music_fade_out: 1.2
+    logo_enabled: false, logo_pos: 'top-right', logo_x: 86, logo_y: 10, logo_size: 16, logo_opacity: 0.88,
+    voice_volume: 1.0, voice_effect: 'none', voice_eq: 'none', music_start: 0, music_end: null, music_fade_out: 1.2,
+    audio_cues: [], impact_style: 'none', impact_beats: [], impact_duration: 0.55, impact_intensity: 1.0
   }, mVol);
   await applyStudioVideoAudioEdits(false);
 }
@@ -7755,15 +8287,53 @@ async function deleteEpisodeById(epId) {
 }
 
 async function openYoutubeUploadModal(epId) {
-  const ep = state.episodes.find((x) => x.id === epId);
-  if (!ep) return;
+  let ep = (state.episodes || []).find((x) => x.id === epId);
+  if (!ep) {
+    try {
+      const freshEps = await apiJson('/api/episodes?filter=all', { forceNetwork: true });
+      if (Array.isArray(freshEps)) {
+        state.episodes = freshEps;
+        ep = freshEps.find((x) => x.id === epId);
+      }
+    } catch {}
+  }
+  if (!ep) {
+    showToast(`Episode ${epId} not found yet.`, 'error');
+    return;
+  }
   document.getElementById('yt-up-ep-id').value = epId;
   document.getElementById('yt-upload-sub').textContent = `${ep.id} — ${ep.output_file || 'final_render.mp4'}`;
   document.getElementById('yt-up-title').value = ep.title || ep.id;
+  const savedDesc = String(ep.description || '').trim();
   const descParts = [ep.topic || '', ep.angle || '', ep.audio_cue ? `Audio: ${ep.audio_cue}` : '', '#Shorts'].filter(Boolean);
-  document.getElementById('yt-up-desc').value = descParts.join('\n\n');
+  document.getElementById('yt-up-desc').value = savedDesc || descParts.join('\n\n');
   const epTags = Array.isArray(ep.tags) ? ep.tags.join(', ') : (typeof ep.tags === 'string' ? ep.tags : '');
   document.getElementById('yt-up-tags').value = epTags || 'Shorts, Viral, Trending, Storytelling';
+
+  const pinWrap = document.getElementById('yt-up-pinned-wrap');
+  const pinInp = document.getElementById('yt-up-pinned');
+  const pinnedTxt = String(ep.pinned_comment || '').trim();
+  if (pinWrap && pinInp) {
+    pinInp.value = pinnedTxt;
+    pinWrap.classList.toggle('hidden', !pinnedTxt);
+  }
+
+  const thumbWrap = document.getElementById('yt-up-thumb-wrap');
+  const thumbImg = document.getElementById('yt-up-thumb-img');
+  const thumbName = document.getElementById('yt-up-thumb-name');
+  if (thumbWrap) thumbWrap.classList.add('hidden');
+  apiJson(`/api/episodes/${encodeURIComponent(epId)}/thumbnail`, { silentLoader: true, forceNetwork: true })
+    .then((tMeta) => {
+      if (!thumbWrap || !thumbImg) return;
+      if (tMeta?.has_thumbnail && tMeta.thumbnail_url) {
+        thumbImg.src = `${resolveAssetUrl(tMeta.thumbnail_url)}?t=${Date.now()}`;
+        if (thumbName) thumbName.textContent = `${tMeta.filename || 'thumbnail'} (${tMeta.size_kb || 0} KB)`;
+        thumbWrap.classList.remove('hidden');
+      } else {
+        thumbWrap.classList.add('hidden');
+      }
+    })
+    .catch(() => {});
   document.getElementById('yt-up-privacy').value = ep.scheduled_date && extractScheduleDateIso(ep.scheduled_date) >= getLocalTodayIso() ? 'scheduled' : 'public';
 
   const todayIso = getLocalTodayIso();

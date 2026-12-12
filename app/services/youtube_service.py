@@ -3,10 +3,11 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.services import assembly_service, email_service, episode_service
 from app.services.json_store import DATA_LOCK, read_json, write_json_atomic
@@ -433,6 +434,88 @@ def disconnect_oauth() -> Dict[str, Any]:
     return {"status": "success", "connected": False}
 
 
+def _find_episode_thumbnail(episode_id: str) -> Optional[Path]:
+    """Locate an uploaded Story Studio / episode thumbnail image inside episodes/<ep>/media."""
+    ep_path = assembly_service._find_episode_dir(episode_id)
+    if not ep_path:
+        return None
+    media_dir = ep_path / "media"
+    if not media_dir.exists():
+        return None
+
+    cfg_path = ep_path / "story_config.json"
+    if cfg_path.exists():
+        cfg = read_json(cfg_path, {})
+        thumb_name = str(cfg.get("thumbnail_file") or "").strip() if isinstance(cfg, dict) else ""
+        if thumb_name:
+            cand = media_dir / Path(thumb_name).name
+            if cand.is_file() and cand.suffix.lower() in assembly_service.IMAGE_EXTS:
+                return cand
+
+    for prefix in (f"{episode_id}_thumb.", f"{episode_id}_cover."):
+        for f in sorted(media_dir.iterdir()):
+            if f.is_file() and f.name.lower().startswith(prefix.lower()) and f.suffix.lower() in assembly_service.IMAGE_EXTS:
+                return f
+
+    for f in sorted(media_dir.iterdir()):
+        if not f.is_file() or f.suffix.lower() not in assembly_service.IMAGE_EXTS:
+            continue
+        low = f.name.lower()
+        if "thumb" in low or "cover" in low:
+            return f
+    return None
+
+
+def get_episode_thumbnail_meta(episode_id: str) -> Dict[str, Any]:
+    """Return lightweight metadata + static URL for an episode's custom thumbnail if present."""
+    thumb = _find_episode_thumbnail(episode_id)
+    if not thumb:
+        return {
+            "episode_id": episode_id,
+            "has_thumbnail": False,
+            "filename": None,
+            "thumbnail_url": None,
+            "size_kb": 0,
+        }
+    try:
+        rel = str(thumb.relative_to(BASE_DIR)).replace("\\", "/")
+    except Exception:
+        rel = None
+    return {
+        "episode_id": episode_id,
+        "has_thumbnail": bool(rel),
+        "filename": thumb.name,
+        "thumbnail_url": f"/{rel}" if rel else None,
+        "size_kb": round(thumb.stat().st_size / 1024, 1),
+    }
+
+
+def _prepare_youtube_thumbnail_upload(thumb_path: Path, tmp_dir: Path) -> Tuple[Path, str]:
+    """Ensure thumbnail is YouTube-compatible JPEG/PNG under 2 MB."""
+    ext = thumb_path.suffix.lower()
+    if ext in (".jpg", ".jpeg", ".png") and thumb_path.stat().st_size <= 1_950_000:
+        return thumb_path, ("image/png" if ext == ".png" else "image/jpeg")
+
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(str(thumb_path)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            elif im.mode == "L":
+                im = im.convert("RGB")
+            im.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
+            out_path = tmp_dir / "yt_thumb.jpg"
+            for q in (92, 84, 74, 62):
+                im.save(str(out_path), format="JPEG", quality=q, optimize=True)
+                if out_path.stat().st_size <= 1_950_000:
+                    return out_path, "image/jpeg"
+            return out_path, "image/jpeg"
+    except Exception:
+        return thumb_path, ("image/png" if ext == ".png" else "image/jpeg")
+
+
 def upload_episode_short(
     episode_id: str,
     title: Optional[str] = None,
@@ -555,6 +638,29 @@ def upload_episode_short(
     video_id = response.get("id")
     shorts_url = f"https://www.youtube.com/shorts/{video_id}" if video_id else ""
 
+    # Automatically upload Story Studio / episode custom thumbnail before storage purge
+    thumb_path = _find_episode_thumbnail(episode_id)
+    thumbnail_uploaded = False
+    thumbnail_file_name = thumb_path.name if thumb_path else None
+    thumbnail_warning: Optional[str] = None
+    if thumb_path and video_id:
+        try:
+            with tempfile.TemporaryDirectory(prefix="yt_thumb_") as tdir:
+                up_thumb, thumb_mime = _prepare_youtube_thumbnail_upload(thumb_path, Path(tdir))
+                thumb_media = MediaFileUpload(str(up_thumb), mimetype=thumb_mime, resumable=False)
+                yt.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
+                thumbnail_uploaded = True
+        except HttpError as the:
+            t_msg = str(the)
+            try:
+                t_err = json.loads(the.content.decode("utf-8"))
+                t_msg = t_err.get("error", {}).get("message") or t_msg
+            except Exception:
+                pass
+            thumbnail_warning = f"Custom thumbnail skipped by YouTube: {t_msg}"
+        except Exception as tex:
+            thumbnail_warning = f"Custom thumbnail upload skipped: {tex}"
+
     next_ep_status = "scheduled" if priv == "scheduled" else ("published" if priv in ("public", "unlisted") else ep.get("status", "ready"))
     next_ep_stage = "Scheduled for Release" if priv == "scheduled" else ("Published" if priv in ("public", "unlisted") else "Uploaded to YouTube (Private)")
     ep_updates: Dict[str, Any] = {
@@ -597,14 +703,20 @@ def upload_episode_short(
         logs.insert(0, log_entry)
         write_json_atomic(PUBLISH_LOG_FILE, logs)
 
-    # Delete local files & active episode data once published publicly/unlisted (#1)
+    # Save YouTube ID/URL & status before storage cleanup (1-part keeps script; multi-part keeps video too)
+    episode_service.update_episode(episode_id, ep_updates)
     purged_storage = False
     if priv in ("public", "unlisted"):
         purged_storage = episode_service.purge_published_episode_storage(episode_id)
-    else:
-        episode_service.update_episode(episode_id, ep_updates)
 
-    msg = f"Published {episode_id} to YouTube ({priv}) & cleaned local files!" if purged_storage else f"Uploaded {episode_id} to YouTube ({priv})!"
+    if purged_storage:
+        msg = f"Published {episode_id} to YouTube ({priv}) & cleaned video files (script saved)!"
+    else:
+        msg = f"Published {episode_id} to YouTube ({priv})!"
+    if thumbnail_uploaded:
+        msg += " Custom thumbnail applied!"
+    elif thumbnail_warning:
+        msg += f" ({thumbnail_warning})"
     return {
         "status": "success",
         "video_id": video_id,
@@ -612,6 +724,9 @@ def upload_episode_short(
         "privacy_status": priv,
         "publish_at": publish_at_utc,
         "purged_storage": purged_storage,
+        "thumbnail_uploaded": thumbnail_uploaded,
+        "thumbnail_file": thumbnail_file_name,
+        "thumbnail_warning": thumbnail_warning,
         "message": msg,
     }
 

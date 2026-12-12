@@ -289,6 +289,84 @@ def _parse_scene_block(raw_title: str, block_text: str, scene_index: int) -> Dic
         "pacing": pacing
     }
 
+_SCENE_VISUAL_PROFILES: List[Tuple[str, str, str]] = [
+    (
+        "16mm ultra-wide Dutch-tilt fisheye close-up angled dynamically for instant scroll-stop",
+        "high-contrast cyan vs ember rim lighting, dramatic foreground depth, clean negative space near upper third",
+        "punchy kinetic push-in with subtle handheld tension",
+    ),
+    (
+        "90-degree top-down bird's-eye overhead framing revealing the full environment as a miniature story",
+        "focused theatrical spotlight carving crisp shadows across deep indigo darkness",
+        "smooth vertical crane pull-back revealing hidden context",
+    ),
+    (
+        "tight over-the-shoulder suspense shot peering past dark out-of-focus foreground silhouettes",
+        "atmospheric volumetric haze with complementary warm amber glow against cool teal shadows",
+        "slow stalking dolly glide past blurred foreground edge",
+    ),
+    (
+        "14mm worm's-eye low-angle hero framing looking steeply upward for towering dramatic scale",
+        "bold backlit rim glow, sculpted chiaroscuro contrast, rich atmospheric depth",
+        "sweeping upward tilt reveal with floating light particles",
+    ),
+    (
+        "extreme macro detail insert isolating one symbolic tactile object in razor-thin bokeh",
+        "crisp specular edge highlights against deep moody backdrop, punchy color pop",
+        "silky rack-focus pull revealing micro-motion detail",
+    ),
+    (
+        "stark backlit silhouette framed against blinding volumetric god-rays and dramatic reveal horizon",
+        "molten gold vs obsidian shadow contrast, clean editorial composition",
+        "steady atmospheric push toward the glowing reveal",
+    ),
+]
+
+_EXISTING_ANGLE_RE = re.compile(
+    r"\b(fisheye|worm'?s[- ]eye|bird'?s[- ]eye|overhead|top[- ]down|dutch[- ]tilt|macro|silhouette|over[- ]the[- ]shoulder|low[- ]angle|x[- ]ray|split[- ]screen)\b",
+    re.I,
+)
+
+
+def _compose_creative_visual_prompt(
+    visual: str,
+    scene_num: int,
+    total_scenes: int,
+    scene_title: str,
+    flow_dur_hint: str,
+) -> Tuple[str, str]:
+    """Build non-repetitive 9:16 image & motion prompts rotating camera angles and lighting by scene beat."""
+    idx = (max(1, scene_num) - 1) % len(_SCENE_VISUAL_PROFILES)
+    angle_cue, light_cue, motion_cue = _SCENE_VISUAL_PROFILES[idx]
+    title_low = (scene_title or "").lower()
+    is_hook = scene_num == 1 or "hook" in title_low
+    is_payoff = scene_num == total_scenes or any(k in title_low for k in ("payoff", "reveal", "ending", "cliff"))
+
+    if is_hook:
+        angle_cue, light_cue, motion_cue = _SCENE_VISUAL_PROFILES[0]
+        role_prefix = "Scroll-stopping 9:16 vertical opening Hook & cover keyframe"
+    elif is_payoff:
+        angle_cue, light_cue, motion_cue = _SCENE_VISUAL_PROFILES[5]
+        role_prefix = "Dramatic 9:16 vertical Payoff keyframe"
+    else:
+        role_prefix = f"9:16 vertical story beat {scene_num}"
+
+    if _EXISTING_ANGLE_RE.search(visual or ""):
+        image_prompt = (
+            f"{role_prefix}. {visual}. Shot with {light_cue}, vivid layered foreground-to-background depth, crisp tactile texture, photorealistic editorial look."
+        )
+    else:
+        image_prompt = (
+            f"{role_prefix}, {angle_cue}. {visual}. {light_cue}, crisp tactile texture, layered depth of field, zero generic clutter."
+        )
+
+    video_prompt = (
+        f"9:16 vertical video (~{flow_dur_hint} continuous smooth shot matching voiceover). {visual}. "
+        f"Camera: {motion_cue}. Continuous natural subject motion, no abrupt jump cuts, bold color contrast and atmospheric light."
+    )
+    return image_prompt, video_prompt
+
+
 def generate_prompts_from_scenes(
     episode_id: str,
     episode_title: str,
@@ -296,11 +374,12 @@ def generate_prompts_from_scenes(
 ) -> List[Dict[str, Any]]:
     """
     Transforms structured scene blocks into ready-to-run prompt manifests for:
-    1. Gemini AI Studio (Photorealistic 9:16 vertical images)
+    1. Gemini AI Studio (Non-repetitive 9:16 vertical images with rotating camera geometry)
     2. Flow Video (9:16 vertical motion clips)
     3. Flow Voice (Spoken stem audio with delivery direction)
     """
     prompts: List[Dict[str, Any]] = []
+    total_scenes = len(scenes)
 
     for s in scenes:
         idx = s["scene_number"]
@@ -313,8 +392,11 @@ def generate_prompts_from_scenes(
         word_count = len(vc.split())
         est_sec = round(max(4.0, word_count / 2.4), 1)
         flow_dur_hint = "8s" if est_sec >= 6.0 else "5s"
+        img_prompt_text, vid_prompt_text = _compose_creative_visual_prompt(
+            vis, idx, total_scenes, stitle, flow_dur_hint
+        )
 
-        # Prompt 1: Image (Gemini AI Studio / Imagen 3)
+        # Prompt 1: Image (Gemini AI Studio / ChatGPT GPT-Image)
         img_id = f"q_{episode_id}_s{idx}_img"
         prompts.append({
             "id": img_id,
@@ -324,14 +406,14 @@ def generate_prompts_from_scenes(
             "scene_number": idx,
             "badge_label": "Image (Gemini)",
             "target_tool": "Gemini",
-            "model": "Gemini AI Studio (Imagen 3)",
+            "model": "Gemini / ChatGPT Image (9:16)",
             "type": "image",
             "status": "pending",
             "bar_color": "bg-[#1FB6A6]",
             "status_label": "Pending asset",
-            "prompt_heading": "Gemini Image Prompt (9:16 Vertical)",
-            "prompt_text": f"Cinematic 9:16 vertical shot, photorealistic. {vis}. Dramatic studio lighting, shallow depth of field, sharp focus, 8k resolution, clean vertical composition.",
-            "specs": ["Aspect: 9:16", "Style: Cinematic Photorealistic", "Tool: Gemini / Imagen 3"],
+            "prompt_heading": "Creative 9:16 Image Prompt (Varied Angle)",
+            "prompt_text": img_prompt_text,
+            "specs": ["Aspect: 9:16", f"Beat {idx}/{total_scenes} Angle", "Tool: Gemini / GPT Image"],
             "expected_filename": f"{episode_id}_s{idx}_img",
             "expected_format": ".png",
             "file_path": None,
@@ -354,7 +436,7 @@ def generate_prompts_from_scenes(
             "bar_color": "bg-[#FF5D3B]",
             "status_label": "Pending video clip",
             "prompt_heading": f"Flow Motion Prompt ({flow_dur_hint} · 9:16 Vertical)",
-            "prompt_text": f"9:16 vertical video (~{flow_dur_hint} continuous smooth motion to match voiceover). {vis}. Dynamic camera motion, continuous subject movement without abrupt cuts, smooth expressive transitions, vivid color contrast, cinematic lighting.",
+            "prompt_text": vid_prompt_text,
             "specs": ["Aspect: 9:16", f"Target Clip: ~{flow_dur_hint} (Voice ~{est_sec}s)", "Tool: Flow Video / Veo 2"],
             "expected_filename": f"{episode_id}_s{idx}_video",
             "expected_format": ".mp4",
